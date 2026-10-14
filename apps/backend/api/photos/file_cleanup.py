@@ -3,13 +3,23 @@ from __future__ import annotations
 import logging
 import os
 import time
+from functools import partial
+from typing import Any
 
+from django.conf import settings
+from django.db import models, transaction
+from django.db.models.signals import post_delete
+
+from api.models.face import Face
+from api.models.photo import Photo
 from api.models.thumbnail import (
     STAGED_THUMBNAIL_DIR,
+    Thumbnail,
     thumbnail_file_paths,
     thumbnail_path,
 )
 from api.sharing.copies import delete_copies
+from api.video import transcode_cache
 
 logger = logging.getLogger(__name__)
 
@@ -60,3 +70,110 @@ def _remove_quietly(path: str) -> None:
         os.remove(path)
     except OSError:
         logger.warning("could not remove staged thumbnail %s", path)
+
+
+def delete_unreferenced_photo_files(photo_hash: str) -> None:
+    """Clean a bulk-deleted photo's thumbnails, even without a Thumbnail row.
+
+    Called after commit: another photo or thumbnail may still use these files.
+    Original media and sidecars are left on disk.
+    """
+    if Photo.objects.filter(image_hash=photo_hash).exists():
+        return
+    names = [
+        os.path.relpath(path, settings.MEDIA_ROOT)
+        for path in thumbnail_file_paths(photo_hash)
+    ]
+    names.extend(
+        [
+            name.removesuffix(".webp") + ".mp4"
+            for name in names
+            if name.endswith(".webp")
+        ]
+    )
+    if Thumbnail.objects.filter(
+        models.Q(thumbnail_big__in=names)
+        | models.Q(square_thumbnail__in=names)
+        | models.Q(square_thumbnail_small__in=names)
+    ).exists():
+        return
+    delete_thumbnail_files(photo_hash)
+    transcode_cache.discard(photo_hash)
+
+
+def _remove_face_crop(face_id: int, path: str) -> None:
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        # The face row is gone either way; a crop left behind is only disk.
+        logger.warning("Could not remove the crop of deleted face %s", face_id)
+
+
+def delete_face_crop_file(
+    sender: type[Face], instance: Face, using: str, **kwargs: Any
+) -> None:
+    """Remove a deleted face's crop file once the delete commits.
+
+    Deferred to on_commit, as the thumbnail files are, so a rolled-back delete
+    keeps the crop its restored row points at.
+    """
+    if instance.image:
+        transaction.on_commit(
+            partial(_remove_face_crop, instance.pk, instance.image.path), using=using
+        )
+
+
+def _delete_orphaned_thumbnail_files(file_names: list[str]) -> None:
+    """Delete the thumbnail files of a deleted Thumbnail nothing else uses.
+
+    Thumbnail files are named by ``image_hash`` and are not owned by a single
+    row: a removed Photo keeps its image_hash, and a re-added file with the
+    same hash reuses the existing files instead of regenerating them. A Photo
+    whose Thumbnail row is not saved yet (mid-scan) picks them up too, so any
+    remaining Photo with the hash keeps the files, as does any Thumbnail row
+    still pointing at one of them.
+    """
+    if Thumbnail.objects.filter(
+        models.Q(thumbnail_big__in=file_names)
+        | models.Q(square_thumbnail__in=file_names)
+    ).exists():
+        return
+    photo_hashes = {os.path.splitext(os.path.basename(n))[0] for n in file_names}
+    for photo_hash in photo_hashes:
+        delete_unreferenced_photo_files(photo_hash)
+
+
+def delete_orphaned_thumbnail_files(
+    sender: type[Thumbnail], instance: Thumbnail, using: str, **kwargs: Any
+) -> None:
+    """Remove a deleted Thumbnail's files once nothing else references them.
+
+    Deferred to on_commit so a rolled-back delete keeps its files, and so the
+    "still referenced?" check sees the committed state of the whole delete.
+    """
+    file_names = [
+        field_file.name
+        for field_file in (
+            instance.thumbnail_big,
+            instance.square_thumbnail,
+        )
+        if field_file and field_file.name
+    ]
+    if file_names:
+        transaction.on_commit(
+            partial(_delete_orphaned_thumbnail_files, file_names), using=using
+        )
+
+
+def register() -> None:
+    post_delete.connect(
+        delete_face_crop_file,
+        sender=Face,
+        dispatch_uid="api.photos.file_cleanup.delete_face_crop_file",
+    )
+    post_delete.connect(
+        delete_orphaned_thumbnail_files,
+        sender=Thumbnail,
+        dispatch_uid="api.photos.file_cleanup.delete_orphaned_thumbnail_files",
+    )

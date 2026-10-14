@@ -13,7 +13,7 @@ RUN npm install -g yarn@1.22.22
 # Mirror the repo layout: the frontend compiles the shared API client from
 # ../../packages/api-client (vite.config.ts / tsconfig.json aliases).
 WORKDIR /usr/src/app/apps/frontend
-ENV CLI_WIDTH 80
+ENV CLI_WIDTH=80
 
 # Copy manifests first for better layer caching
 COPY apps/frontend/package.json apps/frontend/yarn.lock ./
@@ -32,7 +32,7 @@ FROM reallibrephotos/librephotos-base:${BASE_TAG}
 ARG DEBUG
 ARG MLVALIDATION
 ARG IMAGE_TAG
-ENV IMAGE_TAG ${IMAGE_TAG}
+ENV IMAGE_TAG=${IMAGE_TAG}
 # ONNX Runtime 1.29+ sends usage telemetry to Microsoft by default (model and
 # graph names and hashes, hardware, a persistent device id). Off for every
 # process in the image, set before ONNX Runtime loads; 0 turns it back on.

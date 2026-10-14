@@ -59,9 +59,12 @@ if TYPE_CHECKING:
     # inside the functions that use them.
     import uvicorn
     from PIL import Image
+    import pillow_heif
+    pillow_heif.register_heif_opener()
 
     from api.runtime.ports import PortOwner
     from librephotos.autostart import Autostart
+
     from librephotos.macos_app import MainThread
     from librephotos.tray import MenuBar, Tray
     from librephotos.updater import Launch

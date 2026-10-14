@@ -10,18 +10,21 @@ import itertools
 import logging
 import os
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from functools import partial
 from typing import Any, NamedTuple
 from uuid import UUID
 
 from django import db
 from django.conf import settings
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Q
 
 from api.directory_watcher.file_grouping import (
     get_file_grouping_key,
     get_sidecar_grouping_keys,
+    select_main_file,
 )
 from api.directory_watcher.file_handlers import handle_file_group, handle_new_image
 from api.directory_watcher.missing_guard import (
@@ -35,6 +38,7 @@ from api.directory_watcher.processing_jobs import (
     THUMBNAIL_NOT_READY,
     add_geolocation,
     generate_ocr,
+    generate_im2txt_captions,
     generate_tags,
     ocr_has_work,
     probe_videos,
@@ -63,22 +67,34 @@ from api.jobs.queue import (
     enqueue_chain,
     enqueue_followup,
     enqueue_pieces,
+    enqueue_task,
 )
 from api.jobs.worker import checkpoint
 from api.metadata import takeout
 from api.metadata.reader import existing_sidecars
 from api.mime import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, extension
 from api.models import File, FileCopy, LongRunningJob, Photo, Thumbnail, User
+from api.models.album_thing import (
+    AlbumThing,
+    album_thing_ids_for_photos,
+    refresh_album_thing_photo_counts,
+)
+from api.models.file import hash_owner_part
+from api.models.tag import refresh_tag_photo_counts, tag_ids_for_photos
 from api.photos import indexed_mtimes
 from api.photos.allowed_folders import own_data_folders
+from api.photos.file_cleanup import delete_unreferenced_photo_files
 from api.photos.files import (
+    delete_unreferenced_files,
     detach_missing_files,
     missing_files,
+    missing_on_disk,
     stand_in_for_gone_main_files,
 )
 from api.photos.media_files import is_metadata
 from api.photos.paths import (
     excluded_folders,
+    folder_path_q,
     is_valid_path,
     library_folder_paths,
     library_of,
@@ -101,6 +117,7 @@ logger = logging.getLogger(__name__)
 # per-batch query cost stops shrinking, while keeping the transient set tiny
 # (well under 2 MB) regardless of total library size.
 _PATH_PREFETCH_BATCH = 10000
+_BULK_DELETE_BATCH_SIZE = 500
 
 # A file group: its (directory, basename) key and the paths in it.
 _FileGroup = tuple[tuple[str, str], list[str]]
@@ -649,9 +666,13 @@ def _queue_scan_work(
     user: User,
     groups_to_process: list[_FileGroup],
     metadata_paths: list[str],
+    full_scan: bool,
+    last_scan: LongRunningJob | None,
     job_id: UUID | str,
     force_files: bool = False,
     library: str = "",
+    inline_image_processing: bool = False,
+    inline_workers: int = 4,
 ) -> None:
     """Queue the file groups and the sidecars whose photo is not in this scan.
 
@@ -688,6 +709,7 @@ def _remember_followups(
     full_scan: bool,
     library_scan: bool,
     skipped_directories: bool = False,
+    force_im2txt: bool = False,
     left_out: bool = False,
 ) -> None:
     """Store what the follow-up jobs and later scans need.
@@ -712,7 +734,7 @@ def _remember_followups(
         library_scan = False
     if library_scan and not left_out:
         result[LongRunningJob.LIBRARY_SCAN] = True
-    _store_followups(lrj, user, result, bool(full_scan), scan_missing)
+    _store_followups(lrj, user, result, bool(full_scan), scan_missing, force_im2txt=force_im2txt)
 
 
 def remember_import_followups(lrj: LongRunningJob, user: User) -> None:
@@ -733,9 +755,11 @@ def _store_followups(
     result: dict[str, Any],
     full_scan: bool,
     scan_missing: bool,
+    force_im2txt: bool = False,
 ) -> None:
     result[_FOLLOWUPS_KEY] = {
         "full_scan": full_scan,
+        "force_im2txt": force_im2txt,
         # if the scan type is not the default user scan directory, or if it is
         # specified as only scanning specific files, there is no need to rescan
         # fully for missing photos.
@@ -770,10 +794,14 @@ def queue_scan_followups(job_id: UUID | str) -> None:
     )
     logger.info("Added %s photos", added_photo_count)
 
-    _queue_followup_jobs(user, options["full_scan"], options["scan_missing_photos"])
+    _queue_followup_jobs(
+        user,
+        options["full_scan"],
+        options["scan_missing_photos"],
+        options.get("force_im2txt", False),
+    )
 
-
-def _queue_followup_jobs(user: User, full_scan: bool, scan_missing: bool) -> None:
+def _queue_followup_jobs(user: User, full_scan: bool, scan_missing: bool, force_im2txt: bool = False) -> None:
     """Queue the jobs that run once the scan's own work is done."""
     if scan_missing:
         enqueue_followup(
@@ -816,6 +844,13 @@ def _queue_followup_jobs(user: User, full_scan: bool, scan_missing: bool) -> Non
         )
         return
     enqueue_chain(user, _search_and_face_steps(user, tags, full_scan), exclusive=False)
+
+    # Inference returns captions and Things together. Every scan queues
+    # one combined job after thumbnails/metadata finish, without a special flag.
+    enqueue_followup(
+        user, LongRunningJob.JOB_GENERATE_IM2TXT, generate_im2txt_captions, user
+    )
+
     if ocr_has_work(user):
         queue_ocr_followup(user)
 
@@ -865,6 +900,9 @@ def scan_photos(
     scan_directory: str = "",
     scan_files: list[str] | None = None,
     force_files: bool = False,
+    force_im2txt: bool = False,
+    inline_image_processing: bool = False,
+    inline_workers: int = 4,
 ) -> None:
     """
     Two-phase scan to avoid race conditions with RAW+JPEG grouping.
@@ -967,6 +1005,7 @@ def scan_photos(
             full_scan,
             scan_roots.library_scan,
             bool(skipped),
+            force_im2txt,
             left_out=bool(others.places),
         )
         lrj.update_progress(current=0, target=total_groups)
@@ -993,9 +1032,13 @@ def scan_photos(
             user,
             groups_to_process,
             metadata_paths,
+            full_scan,
+            last_scan,
             job_id,
             force_files,
             library,
+            inline_image_processing,
+            inline_workers,
         )
 
         logger.info("Scanned %s files in : %s", files_found, scan_directory)
@@ -1022,6 +1065,8 @@ class _MissingTally:
         self.watch = watch
         self.missing: dict[UUID, dict[str, str]] = {}
         self.file_counts: dict[UUID, int] = {}
+        self.with_media: set[UUID] = set()
+        self.doomed: dict[UUID, list[str]] = {}
 
     @property
     def photos_with_files(self) -> int:
@@ -1038,6 +1083,15 @@ class _MissingTally:
 
     def check(self, photo: Photo) -> None:
         files = list(photo.files.all())
+        media = {
+            file.pk: file
+            for file in (*files, photo.main_file)
+            if file is not None and file.type != File.METADATA_FILE
+        }
+        if media:
+            self.with_media.add(photo.pk)
+            if missing_on_disk(photo):
+                self.doomed[photo.pk] = [file.path for file in media.values()]
         if not files:
             return
         self.file_counts[photo.pk] = len(files)
@@ -1068,6 +1122,25 @@ class _MissingTally:
                 self.missing[pk] = kept
             else:
                 del self.missing[pk]
+
+    def delete_doomed(self, user: User, job_id: UUID) -> int | None:
+        photo_ids = list(self.doomed)
+        deleted = 0
+        for start in range(0, len(photo_ids), _BULK_DELETE_BATCH_SIZE):
+            if is_job_cancelled(job_id):
+                logger.info("Scan missing photos job cancelled")
+                return None
+            batch = photo_ids[start : start + _BULK_DELETE_BATCH_SIZE]
+            self.watch.check([path for pk in batch for path in self.doomed[pk]])
+            deleted += _bulk_delete_photos(
+                [
+                    pk
+                    for pk in batch
+                    if all(self.watch.holder(path) is None for path in self.doomed[pk])
+                ],
+                user,
+            )
+        return deleted
 
 
 def scan_missing_photos(user: User, job_id: UUID) -> None:
@@ -1151,11 +1224,153 @@ def scan_missing_photos(user: User, job_id: UUID) -> None:
             ],
         )
         stand_in_for_gone_main_files(Photo.objects.owned_by(user))
+        deleted_count = tally.delete_doomed(user, job_id)
+        if deleted_count is None or not _record_deleted_photos(job_id, deleted_count):
+            return
         update_scan_counter(job_id)
         logger.info("Finished checking paths for missing photos")
     except Exception as e:
         logger.exception("An error occurred: ")
         lrj.fail(error=e)
+
+
+def _record_deleted_photos(job_id: UUID, deleted: int) -> bool:
+    def add(result: dict[str, Any], job: LongRunningJob) -> None:
+        result["deleted_photos"] = deleted
+
+    return update_job_result(job_id, add, unfinished_only=True) is not None
+
+
+def _bulk_delete_photos(photo_ids: Sequence[UUID], user: User) -> int:
+    """Delete a user's missing Photo rows by primary key and clean derived files.
+
+    Recheck disk presence so a file that reappeared while the scan ran survives.
+    Cascades remove related rows; counts/covers and disk cleanup need explicit
+    refreshes, including thumbnails left by a scan with no Thumbnail row.
+    """
+    with transaction.atomic():
+        candidates = (
+            Photo.objects.owned_by(user)
+            .filter(pk__in=photo_ids)
+            .select_related("main_file")
+            .prefetch_related("files")
+        )
+        missing = [photo for photo in candidates if missing_on_disk(photo)]
+        if not missing:
+            return 0
+        photos = Photo.objects.owned_by(user).filter(
+            pk__in=[photo.pk for photo in missing]
+        )
+        album_ids = album_thing_ids_for_photos(photos)
+        tag_ids = tag_ids_for_photos(photos)
+        photos.delete()
+        refresh_album_thing_photo_counts(album_ids)
+        for album in AlbumThing.objects.filter(pk__in=album_ids):
+            album.update_default_cover_photo()
+        refresh_tag_photo_counts(tag_ids)
+        for photo_hash in {photo.image_hash for photo in missing}:
+            transaction.on_commit(partial(delete_unreferenced_photo_files, photo_hash))
+    logger.info("Deleted %s missing photos for user %s", len(missing), user.pk)
+    return len(missing)
+
+
+def delete_removed_path(user: User, path: str, job_id: UUID | str) -> None:
+    """Apply a filesystem removal notification to its user's recorded path.
+
+    This is a confirmed, path-scoped event, so it also handles removal of the
+    last file or of a whole folder without treating an empty home as a lost
+    mount. Full library scans keep their separate missing-library guards.
+    """
+    job = LongRunningJob.claim(user, LongRunningJob.JOB_DELETE_MISSING_PHOTOS, job_id)
+    if job is None:
+        return
+    if os.path.isfile(path):
+        job.update_progress(current=0, target=0)
+        job.complete(result={"deleted_photos": 0, "deleted_files": 0})
+        return
+
+    real_home = os.path.realpath(user.scan_directory)
+    recorded_path = os.path.join(
+        os.path.abspath(user.scan_directory), os.path.relpath(path, real_home)
+    )
+    aliases = {os.path.abspath(path), os.path.normpath(recorded_path)}
+    owned = Photo.objects.owned_by(user)
+    matches = _removed_path_query(
+        (
+            "files__path",
+            "main_file__path",
+            "files__copies__path",
+            "main_file__copies__path",
+        ),
+        aliases,
+    )
+    selected_ids = list(owned.filter(matches).distinct().values_list("pk", flat=True))
+    file_ids = set(
+        File.objects.filter(
+            Q(photo__pk__in=selected_ids) | Q(main_photo__pk__in=selected_ids)
+        ).values_list("pk", flat=True)
+    )
+    for file in File.objects.filter(
+        _removed_path_query(("path", "copies__path"), aliases)
+    ).distinct():
+        if hash_owner_part(file.hash) == str(user.pk):
+            file_ids.add(file.pk)
+
+    job.update_progress(current=0, target=len(selected_ids))
+    deleted = 0
+    with transaction.atomic():
+        embedded = set(
+            File.embedded_media.through.objects.filter(
+                to_file_id__in=file_ids
+            ).values_list("to_file_id", flat=True)
+        )
+        # The same original-file locks as import: a file re-added while its
+        # notification waits is rechecked before its Photo can be removed.
+        list(
+            File.objects.select_for_update()
+            .filter(pk__in=file_ids - embedded)
+            .order_by("hash")
+        )
+        photos = (
+            owned.filter(pk__in=selected_ids)
+            .select_related("main_file")
+            .prefetch_related("files")
+        )
+        for index, photo in enumerate(photos, start=1):
+            job.stop_if_cancelled()
+            detach_missing_files(photo)
+            if missing_on_disk(photo):
+                deleted += _bulk_delete_photos([photo.pk], user)
+            elif photo.main_file is None or not os.path.isfile(photo.main_file.path):
+                originals = [
+                    file
+                    for file in photo.files.all()
+                    if file.type != File.METADATA_FILE
+                    and file.pk not in embedded
+                    and os.path.isfile(file.path)
+                ]
+                main_file = select_main_file(originals)
+                if main_file is not None:
+                    photo.main_file = main_file
+                    photo.video = main_file.type == File.VIDEO
+                    photo.save(update_fields=["main_file", "video", "last_modified"])
+            job.update_progress(current=index)
+        for copy in FileCopy.objects.filter(file_id__in=file_ids).filter(
+            _removed_path_query(("path",), aliases)
+        ):
+            if not os.path.isfile(copy.path):
+                copy.delete()
+        deleted_files = delete_unreferenced_files(file_ids)
+    job.complete(result={"deleted_photos": deleted, "deleted_files": deleted_files})
+
+
+def _removed_path_query(lookups: Sequence[str], paths: set[str]) -> Q:
+    """Exact file paths or directory descendants, without sibling-prefix matches."""
+    query = Q()
+    for lookup in lookups:
+        for path in paths:
+            query |= Q(**{lookup: path}) | folder_path_q(lookup, path)
+    return query
 
 
 def _detach_missing(

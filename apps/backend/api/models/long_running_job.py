@@ -225,8 +225,10 @@ class LongRunningJob(models.Model):
     JOB_REPAIR_TURNED_FACES = 36
     JOB_MAKE_THUMBHASHES = 37
     JOB_REMOVE_SMALL_THUMBNAILS = 38
+    JOB_GENERATE_IM2TXT = 39
 
     JOB_TYPES = (
+        (JOB_GENERATE_IM2TXT, "Generate Image Captions"),
         (JOB_SCAN_PHOTOS, "Scan Photos"),
         (JOB_GENERATE_AUTO_ALBUMS, "Generate Event Albums"),
         (JOB_GENERATE_AUTO_ALBUM_TITLES, "Regenerate Event Titles"),
