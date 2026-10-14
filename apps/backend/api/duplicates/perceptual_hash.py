@@ -15,10 +15,13 @@ import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+import pillow_heif
 from PIL import Image
 
 from api.lazy_import import LazyModule
 from api.thumbnails.unreadable import undecodable
+
+pillow_heif.register_heif_opener()
 
 # Only the scan and duplicate detection hash, not the API server that imports
 # this module.

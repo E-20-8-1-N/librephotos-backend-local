@@ -2858,6 +2858,160 @@
         }
       }
     },
+    "/api/backenddeletemissingphotos/": {
+      "get": {
+        "operationId": "api_backenddeletemissingphotos_retrieve",
+        "tags": [
+          "api"
+        ],
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "basicAuth": []
+          },
+          {}
+        ],
+        "deprecated": true,
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendJobResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "post": {
+        "operationId": "api_backenddeletemissingphotos_create",
+        "tags": [
+          "api"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackendPathRequestRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/BackendPathRequestRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/BackendPathRequestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "basicAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendJobResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/backendscanphotos/": {
+      "get": {
+        "operationId": "api_backendscanphotos_retrieve",
+        "tags": [
+          "api"
+        ],
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "basicAuth": []
+          },
+          {}
+        ],
+        "deprecated": true,
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendJobResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "post": {
+        "operationId": "api_backendscanphotos_create",
+        "tags": [
+          "api"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackendPathRequestRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/BackendPathRequestRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/BackendPathRequestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "basicAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendJobResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/camera-stats/": {
       "get": {
         "operationId": "api_camera_stats_retrieve",
@@ -15508,7 +15662,8 @@
           },
           {
             "basicAuth": []
-          }
+          },
+          {}
         ],
         "responses": {
           "200": {
@@ -20994,6 +21149,45 @@
         "type": "string",
         "description": "* `off` - off\n* `hourly` - hourly\n* `daily` - daily\n* `custom` - custom"
       },
+      "BackendJobResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "scan_directory": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "path",
+          "status",
+          "username"
+        ]
+      },
+      "BackendPathRequestRequest": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
       "BlankEnum": {
         "enum": [
           ""
@@ -26191,6 +26385,7 @@
       },
       "JobTypeEnum": {
         "enum": [
+          39,
           1,
           2,
           3,
@@ -38268,6 +38463,9 @@
           "skip_patterns": {
             "type": "string"
           },
+          "scan_skip_extensions": {
+            "type": "string"
+          },
           "heavyweight_process": {
             "type": "integer"
           },
@@ -38462,6 +38660,7 @@
           "remember_me_days",
           "rewind_enabled",
           "scan_missing_max_fraction",
+          "scan_skip_extensions",
           "skip_patterns",
           "support_prompts_enabled",
           "tagging_model",
@@ -38481,6 +38680,9 @@
             "type": "boolean"
           },
           "skip_patterns": {
+            "type": "string"
+          },
+          "scan_skip_extensions": {
             "type": "string"
           },
           "map_api_provider": {

@@ -3,10 +3,20 @@ import tempfile
 from librephotos.env import env_str
 from librephotos.logging_bootstrap import build_logging_config
 
+from . import production as _production
 from .production import *  # noqa
 from .production import PASSWORD_HASHERS as PRODUCTION_PASSWORD_HASHERS
 
 DEBUG = True
+
+# The upstream suite covers the built-in model and explicit library assignment.
+# Fork integration tests opt into the home root and external captioner.
+USER_HOME_DIRECTORY_PREFIX = ""
+CONSTANCE_CONFIG = {
+    **_production.CONSTANCE_CONFIG,
+    "CAPTIONING_MODEL": ("lfm2_vl_450m", "Captioning model", "captioning_model"),
+    "SCAN_SKIP_EXTENSIONS": ("", "File extensions excluded from scanning", str),
+}
 
 TEST_RUNNER = "librephotos.parallel_test_runner.TestRunner"
 TEST_SHARD = env_str("TEST_SHARD")

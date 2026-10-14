@@ -35,6 +35,7 @@ SIGNAL_MODULES = (
     # links and make room for their albums and tags in ``deleted``.
     "api.accounts.deletion",
     "api.movies.files",
+    "api.accounts.home_scan",
 )
 
 
