@@ -13,6 +13,7 @@ import time
 from functools import partial
 from typing import Any
 
+from django.conf import settings
 from django.db import models, transaction
 from django.db.models.signals import post_delete
 
@@ -25,6 +26,7 @@ from api.models.thumbnail import (
     thumbnail_path,
 )
 from api.sharing.copies import delete_copies
+from api.video import transcode_cache
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +35,14 @@ def delete_thumbnail_files(photo_hash: str) -> None:
     """Remove every thumbnail file named after ``photo_hash``, and the copies
     without metadata made for library shares (#2731)."""
     delete_copies(photo_hash)
-    for path in thumbnail_file_paths(photo_hash):
+    paths = set(thumbnail_file_paths(photo_hash))
+    # Older scans could leave an animated preview in the big-thumbnail folder.
+    paths.update(
+        path.removesuffix(".webp") + ".mp4"
+        for path in tuple(paths)
+        if path.endswith(".webp")
+    )
+    for path in paths:
         if os.path.exists(path):
             try:
                 os.remove(path)
@@ -77,6 +86,35 @@ def _remove_quietly(path: str) -> None:
         logger.warning("could not remove staged thumbnail %s", path)
 
 
+def delete_unreferenced_photo_files(photo_hash: str) -> None:
+    """Clean a bulk-deleted photo's thumbnails, even without a Thumbnail row.
+
+    Called after commit: another photo or thumbnail may still use these files.
+    Original media and sidecars are left on disk.
+    """
+    if Photo.objects.filter(image_hash=photo_hash).exists():
+        return
+    names = [
+        os.path.relpath(path, settings.MEDIA_ROOT)
+        for path in thumbnail_file_paths(photo_hash)
+    ]
+    names.extend(
+        [
+            name.removesuffix(".webp") + ".mp4"
+            for name in names
+            if name.endswith(".webp")
+        ]
+    )
+    if Thumbnail.objects.filter(
+        models.Q(thumbnail_big__in=names)
+        | models.Q(square_thumbnail__in=names)
+        | models.Q(square_thumbnail_small__in=names)
+    ).exists():
+        return
+    delete_thumbnail_files(photo_hash)
+    transcode_cache.discard(photo_hash)
+
+
 def _remove_face_crop(face_id: int, path: str) -> None:
     try:
         if os.path.isfile(path):
@@ -117,10 +155,7 @@ def _delete_orphaned_thumbnail_files(file_names: list[str]) -> None:
         return
     photo_hashes = {os.path.splitext(os.path.basename(n))[0] for n in file_names}
     for photo_hash in photo_hashes:
-        if not Photo.objects.filter(image_hash=photo_hash).exists():
-            # Swallows OSError per file, so an unremovable file never fails
-            # the job that deleted the rows.
-            delete_thumbnail_files(photo_hash)
+        delete_unreferenced_photo_files(photo_hash)
 
 
 def delete_orphaned_thumbnail_files(

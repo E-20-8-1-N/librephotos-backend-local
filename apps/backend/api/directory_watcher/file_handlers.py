@@ -519,13 +519,15 @@ def _adopt_files_into_photo(
     photo: Photo, files: list[File], main_file: File, job_id: UUID | str
 ) -> bool:
     """Attach missing files to an existing Photo and upgrade its main_file."""
-    for f in files:
-        if not photo.files.filter(hash=f.hash).exists():
-            photo.files.add(f)
+    existing_hashes = set(photo.files.values_list("hash", flat=True))
+    added_files = [file for file in files if file.hash not in existing_hashes]
+    if added_files:
+        photo.files.add(*added_files)
+        for file in added_files:
             logger.info(
                 "job %s: Attached file %s to existing Photo %s",
                 job_id,
-                f.path,
+                file.path,
                 photo.image_hash,
             )
 

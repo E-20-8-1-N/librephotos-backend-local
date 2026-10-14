@@ -86,6 +86,20 @@ def missing_files(
     return gone
 
 
+def missing_on_disk(photo: Photo) -> bool:
+    """True when no media variant or main file survives, including exact copies.
+
+    An XMP sidecar cannot keep a photo alive by itself. The main file may no
+    longer be in ``files`` after a previous missing-file check detached it.
+    """
+    media = {
+        file.pk: file for file in photo.files.all() if file.type != File.METADATA_FILE
+    }
+    if photo.main_file is not None and photo.main_file.type != File.METADATA_FILE:
+        media.setdefault(photo.main_file.pk, photo.main_file)
+    return all(_on_disk(file) is False for file in media.values())
+
+
 def _on_disk(file: File) -> bool | None:
     state = on_disk(file.path) if file.path else False
     if state is not False:

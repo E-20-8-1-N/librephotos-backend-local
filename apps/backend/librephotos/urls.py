@@ -634,9 +634,15 @@ urlpatterns = [
         scan_triggers.TrashPhotosOutsideLibraryView.as_view(),
         name="manage_user_trash_photos_outside_library",
     ),
-    # Two URLs, one view, on purpose: #2220 keeps this alias because it is documented.
-    re_path(r"^api/scanuploadedphotos/?$", scan_triggers.FullScanPhotosView.as_view()),
+    re_path(r"^api/scanuploadedphotos/?$", scan_triggers.ScanPhotosView.as_view()),
     re_path(r"^api/fullscanphotos/?$", scan_triggers.FullScanPhotosView.as_view()),
+    re_path(
+        r"^api/backendscanphotos/?$", scan_triggers.BackendScanPhotosView.as_view()
+    ),
+    re_path(
+        r"^api/backenddeletemissingphotos/?$",
+        scan_triggers.BackendDeleteMissingPhotosView.as_view(),
+    ),
     re_path(r"^api/scanfaces/?$", faces.ScanFacesView.as_view()),
     path("api/scan-files/", scan_triggers.ScanFilesView.as_view()),
     re_path(

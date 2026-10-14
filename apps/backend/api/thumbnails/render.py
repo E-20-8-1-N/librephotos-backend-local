@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, NamedTuple
 
+import pillow_heif
 from django.conf import settings
 from django.db import transaction
 from django.db.models import F
@@ -39,6 +40,8 @@ from api.thumbnails import thumbhash
 from api.video import color
 from api.video.ffmpeg_budget import thumbnail_threads
 from api.video.no_metadata import NO_METADATA
+
+pillow_heif.register_heif_opener()
 
 if TYPE_CHECKING:
     import numpy as np

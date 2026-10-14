@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import TYPE_CHECKING, Any
 
 import requests
@@ -95,6 +96,11 @@ def caption_photo(caption: PhotoCaption) -> str:
     Does not check whether captioning is on: see ``captioning_available``.
     """
     image_hash = caption.photo.image_hash
+    if uses_caption_generator():
+        if not generate_external_caption(caption):
+            raise CaptionError(f"photo {image_hash} has no thumbnail to caption")
+        return str((caption.captions_json or {}).get("im2txt", ""))
+
     image_path = caption.resolve_thumbnail_path()
     if image_path is None:
         raise CaptionError(f"photo {image_hash} has no thumbnail to caption")
@@ -130,4 +136,33 @@ def generate_photo_caption(caption: PhotoCaption) -> bool:
             "could not generate a caption for photo %s", caption.photo.image_hash
         )
         return False
+    return True
+
+
+def uses_caption_generator() -> bool:
+    """Whether captions and Things are supplied by the external generator."""
+    from constance import config as site_config
+
+    return site_config.CAPTIONING_MODEL == "caption_generator"
+
+
+def generate_external_caption(caption: PhotoCaption, commit: bool = True) -> bool:
+    """Store the caption and Things together, respecting both feature switches."""
+    from api.classification import caption_generator
+
+    image_path = caption.resolve_thumbnail_path()
+    if image_path is None:
+        return False
+    text, tags = caption_generator.generate(
+        image_path, os.path.splitext(image_path)[1].lower()
+    )
+    captions = dict(caption.captions_json or {})
+    if text and feature_enabled("IMAGE_CAPTIONING"):
+        captions["im2txt"] = text
+    caption.captions_json = captions
+    if feature_enabled("SCENE_CLASSIFICATION"):
+        caption.store_caption_generator_tags(tags, commit=False)
+    caption.recreate_search_captions()
+    if commit:
+        caption.save()
     return True

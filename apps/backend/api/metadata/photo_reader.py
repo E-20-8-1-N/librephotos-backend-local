@@ -25,6 +25,7 @@ from api.metadata.file_claim import (
     release_file,
     renew_file,
 )
+from api.metadata.normalization import file_values
 from api.metadata.projection import projection_type_of
 from api.metadata.reader import (
     MEDIA_FILE_ORIGIN,
@@ -107,6 +108,8 @@ EXIF_FIELDS: tuple[tuple[str, str], ...] = (
     # Photo spheres (#483): the GPano projection, see api.metadata.projection.
     ("projection_type", Tags.PROJECTION_TYPE),
     ("use_panorama_viewer", Tags.USE_PANORAMA_VIEWER),
+    ("keys_description", Tags.KEYS_DESCRIPTION),
+    ("file_modify_date", Tags.FILE_MODIFY_DATE),
 )
 
 EXIF_VALUE_NAMES = tuple(name for name, _ in EXIF_FIELDS)
@@ -194,7 +197,7 @@ def read_file_values(photo: Photo) -> dict[str, object]:
     )
     values.update(zip(EXIF_VALUE_NAMES, found))
     origins = dict(zip(EXIF_VALUE_NAMES, origins_of(found)))
-    values = with_sidecar_keywords_only(values, origins)
+    values = with_sidecar_keywords_only(file_values(values), origins)
     return with_takeout_values(values, takeout_metadata_of(photo))
 
 

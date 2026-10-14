@@ -8,7 +8,6 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypedDict
 
-from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q, QuerySet
 
@@ -139,13 +138,10 @@ def collect_visualizable_faces(
     face_encoding = []
     faces_with_encoding = []
     faces = Face.objects.owned_by(user).on_shown_photos().filter(deleted=False)
-    paginator = Paginator(faces, 5000)
-
-    for page in range(1, paginator.num_pages + 1):
-        for face in paginator.page(page).object_list:
-            if ((not face.person) or inferred) and face.encoding and face.image:
-                face_encoding.append(face.get_encoding_array())
-                faces_with_encoding.append(face)
+    for face in faces.iterator(chunk_size=2000):
+        if ((not face.person_id) or inferred) and face.encoding and face.image:
+            face_encoding.append(face.get_encoding_array())
+            faces_with_encoding.append(face)
 
     return face_encoding, faces_with_encoding
 

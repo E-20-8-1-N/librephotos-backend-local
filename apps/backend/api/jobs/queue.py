@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import inspect
 import logging
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from functools import partial
 from typing import NamedTuple
 
+from django import db
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -133,6 +136,56 @@ def _add_in_order(
         )
 
 
+def _run_inline(
+    prerequisites: Sequence[Task],
+    steps: Sequence[JobStep],
+    jobs: Sequence[LongRunningJob],
+) -> None:
+    try:
+        for prerequisite in prerequisites:
+            prerequisite.func(*prerequisite.args, **(prerequisite.kwargs or {}))
+        for step, job in zip(steps, jobs, strict=True):
+            if not LongRunningJob.objects.filter(pk=job.pk, cancelled=True).exists():
+                step.func(*step.args, job_id=job.job_id, **(step.kwargs or {}))
+    except Exception as error:
+        logger.exception("Immediate job orchestration failed")
+        for job in jobs:
+            job.fail(error=error)
+    finally:
+        db.connections.close_all()
+
+
+def _start_in_thread(
+    prerequisites: Sequence[Task],
+    steps: Sequence[JobStep],
+    jobs: Sequence[LongRunningJob],
+) -> None:
+    threading.Thread(
+        target=partial(_run_inline, prerequisites, steps, jobs),
+        name=f"job-{jobs[0].job_id}",
+        daemon=True,
+    ).start()
+
+
+def _check_steps(steps: Sequence[JobStep]) -> None:
+    if not steps:
+        raise ValueError("enqueue_chain needs at least one step")
+    for step in steps:
+        _check_call(step)
+
+
+def _create_chain_jobs(
+    user: User, steps: Sequence[JobStep], exclusive: bool
+) -> list[LongRunningJob]:
+    job_types = [step.job_type for step in steps]
+    _lock_starts(user, job_types)
+    if exclusive:
+        _refuse_running(user, job_types)
+    return [
+        LongRunningJob.create_job(user=user, job_type=step.job_type) for step in steps
+    ]
+
+
 def enqueue_chain(
     user: User,
     steps: Sequence[JobStep],
@@ -141,21 +194,24 @@ def enqueue_chain(
     exclusive: bool = True,
     continue_on_error: bool = False,
 ) -> list[LongRunningJob]:
-    if not steps:
-        raise ValueError("enqueue_chain needs at least one step")
-    for step in steps:
-        _check_call(step)
-
+    _check_steps(steps)
     with transaction.atomic():
-        job_types = [step.job_type for step in steps]
-        _lock_starts(user, job_types)
-        if exclusive:
-            _refuse_running(user, job_types)
-        jobs = [
-            LongRunningJob.create_job(user=user, job_type=step.job_type)
-            for step in steps
-        ]
+        jobs = _create_chain_jobs(user, steps, exclusive)
         _add_in_order(prerequisites, steps, jobs, continue_on_error)
+    return jobs
+
+
+def run_chain_now(
+    user: User,
+    steps: Sequence[JobStep],
+    *,
+    prerequisites: Sequence[Task] = (),
+    exclusive: bool = True,
+) -> list[LongRunningJob]:
+    _check_steps(steps)
+    with transaction.atomic():
+        jobs = _create_chain_jobs(user, steps, exclusive)
+        transaction.on_commit(partial(_start_in_thread, prerequisites, steps, jobs))
     return jobs
 
 

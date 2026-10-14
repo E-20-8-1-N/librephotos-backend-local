@@ -36,7 +36,7 @@ services:
       retries: 5
 
   backend:
-    image: reallibrephotos/librephotos-unified:${tag}
+    image: cetapod/photos-backend:${tag}
     container_name: backend
     restart: unless-stopped
     volumes:
@@ -44,6 +44,7 @@ services:
       - ${data}/protected_media:/protected_media
       - ${data}/logs:${baseLogs:-/logs}
       - ${data}/cache:/root/.cache
+      - /etc:/etc:ro
     ports:
       - ${httpPort:-3000}:8001
     environment:
@@ -63,6 +64,20 @@ services:
       - WEB_CONCURRENCY=${gunniWorkers:-1}
       - WORKER_CONCURRENCY=${workerConcurrency:-}
       - FACE_SIDECAR_REPLICAS=${faceSidecarReplicas:-}
+      - Q_WORKERS=${qWorkers:-2}
+      - SIDECAR_HOST=${sidecarHost:-127.0.0.1}
+      - FACE_IDLE_TIMEOUT_SECONDS=${faceIdleTimeoutSeconds:-60}
+      - CLIP_IDLE_TIMEOUT_SECONDS=${clipIdleTimeoutSeconds:-45}
+      - USER_HOME_DIRECTORY_PREFIX=${userHomeDirectoryPrefix:-/data/pool/home/}
+      - SCAN_SKIP_EXTENSIONS=${scanSkipExtensions:-.pdf,.mkv,.avi,.wmv,.flv}
+      - CAPTION_GENERATOR_HOST=${captionGeneratorHost:-caption-generator}
+      - CAPTION_GENERATOR_PORT=${captionGeneratorPort:-8020}
+      - CAPTION_GENERATOR_API_ENDPOINT=${captionGeneratorApiEndpoint:-rushgenerate}
+      - CAPTION_GENERATOR_HEALTH_ENDPOINT=${captionGeneratorHealthEndpoint:-health}
+      - CAPTION_GENERATOR_TIMEOUT_SEC=${captionGeneratorTimeoutSec:-300}
+      - CAPTION_GENERATOR_RETRIES=${captionGeneratorRetries:-5}
+      - CAPTION_GENERATOR_RETRY_BACKOFF=${captionGeneratorRetryBackoff:-2.0}
+      - CAPTION_GENERATOR_STARTUP_TIMEOUT_SEC=${captionGeneratorStartupTimeoutSec:-120}
       - BASE_LOGS=${baseLogs:-/logs}
       - LOG_LEVEL=${logLevel:-INFO}
       - SKIP_PATTERNS=${skipPatterns:-}

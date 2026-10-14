@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 INDEX_REBUILD_EVERY = 2000
 
 # Photos per sidecar request.
-BATCH_SIZE = 64
+BATCH_SIZE = 32
 
 
 def photos_missing_clip_embeddings(user: User) -> QuerySet[Photo]:

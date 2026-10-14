@@ -306,10 +306,11 @@ def needs_things() -> Q:
     Over one-to-one relations only, so the library processing status can
     count it in one aggregate with the other stages (#2741).
     """
+    key = "im2txt_tag" if captioning.uses_caption_generator() else OPENCLIP
     return (
         Q(caption_instance__isnull=True)
         | Q(caption_instance__captions_json__isnull=True)
-        | Q(**{f"caption_instance__captions_json__{OPENCLIP}__isnull": True})
+        | Q(**{f"caption_instance__captions_json__{key}__isnull": True})
     )
 
 
@@ -485,6 +486,47 @@ def generate_caption_job(photo_id: UUID | Photo, job_id: str) -> None:
 
 # Minimum per-block confidence handed to the OCR sidecar (its contract default).
 OCR_MIN_CONFIDENCE = 0.6
+
+
+def generate_im2txt_captions(user: User, job_id: UUID) -> None:
+    """Queue missing captions, including photos a previous run could not reach."""
+    lrj = LongRunningJob.claim(user, LongRunningJob.JOB_GENERATE_IM2TXT, job_id)
+    if lrj is None:
+        return
+    try:
+        photos = Photo.objects.owned_by(user).filter(
+            Q(caption_instance__isnull=True)
+            | Q(caption_instance__captions_json__isnull=True)
+            | Q(caption_instance__captions_json__im2txt__isnull=True)
+            | Q(caption_instance__captions_json__im2txt="")
+        )
+        photo_ids = _begin_photo_scan(lrj, photos)
+        if photo_ids:
+            _queue_per_photo_tasks(
+                generate_im2txt_job,
+                photo_ids,
+                job_id,
+                "Generate captions job cancelled",
+            )
+    except Exception as error:
+        logger.exception("Could not queue missing captions for job %s", job_id)
+        lrj.fail(error=error)
+
+
+def generate_im2txt_job(photo_id: UUID, job_id: UUID | str) -> None:
+    photo = _photo_for_task(photo_id, job_id)
+    if photo is None:
+        return
+    error = None
+    try:
+        caption, _ = PhotoCaption.objects.get_or_create(photo=photo)
+        # A tags task may already have generated the caption with the same call.
+        if not (caption.captions_json or {}).get("im2txt"):
+            if not captioning.generate_photo_caption(caption):
+                raise RuntimeError("No caption was generated")
+    except Exception as failure:
+        error = _record_photo_error(photo, failure)
+    _count_photo(job_id, photo.pk, error is not None, error)
 
 
 def ocr_image_source(photo: Photo) -> str | None:

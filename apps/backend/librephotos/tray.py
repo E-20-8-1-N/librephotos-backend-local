@@ -23,8 +23,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import pillow_heif
     import pystray
     from PIL import Image
+
+    pillow_heif.register_heif_opener()
 
     from librephotos.macos_app import MainThread, Termination
 
@@ -37,7 +40,10 @@ _SHOWN_TIMEOUT_SECONDS = 5.0
 
 def tray_image(candidates: tuple[str, ...]) -> Image.Image:
     """The first icon file that exists, or a plain blue square."""
+    import pillow_heif
     from PIL import Image
+
+    pillow_heif.register_heif_opener()
 
     for candidate in candidates:
         if os.path.exists(candidate):

@@ -69,6 +69,7 @@ class SiteSettingsRequest(serializers.Serializer[None]):
     allow_registration = JsonBooleanField(required=False)
     allow_upload = JsonBooleanField(required=False)
     skip_patterns = JsonStringField(required=False)
+    scan_skip_extensions = JsonStringField(required=False)
     map_api_provider = JsonStringField(required=False)
     map_api_key = JsonStringField(required=False)
     map_tile_provider = JsonStringField(required=False)
@@ -369,6 +370,7 @@ class SiteSettingsSerializer(serializers.Serializer[None]):
         " empty unless demo_site."
     )
     skip_patterns = serializers.CharField()
+    scan_skip_extensions = serializers.CharField()
     heavyweight_process = serializers.IntegerField()
     map_api_provider = serializers.CharField()
     map_api_key = serializers.CharField(help_text="Blank unless the caller is staff.")

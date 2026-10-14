@@ -151,7 +151,10 @@ FAMILIES = (
 
 
 def collect(directory):
+    import pillow_heif
     from PIL import Image
+
+    pillow_heif.register_heif_opener()
 
     paths = []
     for path in sorted(Path(directory).rglob("*")):

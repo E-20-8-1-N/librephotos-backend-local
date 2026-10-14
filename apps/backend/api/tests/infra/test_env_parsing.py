@@ -478,8 +478,11 @@ class ProductionSettingsThroughEnvTest(SimpleTestCase):
                     self._reload(**{name: "lots"})
 
     def test_worker_concurrency(self):
-        self.assertIsNone(self._reload(WORKER_CONCURRENCY=None).TASK_WORKERS)
-        self.assertIsNone(self._reload(WORKER_CONCURRENCY="").TASK_WORKERS)
+        self.assertEqual(2, self._reload(WORKER_CONCURRENCY=None).TASK_WORKERS)
+        self.assertEqual(2, self._reload(WORKER_CONCURRENCY="").TASK_WORKERS)
+        self.assertEqual(
+            4, self._reload(WORKER_CONCURRENCY=None, Q_WORKERS="4").TASK_WORKERS
+        )
         self.assertEqual(3, self._reload(WORKER_CONCURRENCY="3").TASK_WORKERS)
 
     def test_backend_host_feeds_allowed_and_internal_hosts(self):

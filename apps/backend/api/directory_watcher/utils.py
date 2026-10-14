@@ -16,6 +16,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
+from api.mime import extension
 from api.models import CountedJobItem, LongRunningJob
 from api.photos.paths import is_staged_for_deletion, is_valid_path
 from api.runtime.planner_stats import refresh_planner_stats
@@ -74,7 +75,10 @@ def is_hidden(path: str) -> bool:
     A dot-file is hidden everywhere; on Windows so is anything carrying the
     hidden attribute (desktop.ini, Thumbs.db, files hidden in Explorer).
     """
-    if os.path.basename(os.path.abspath(path)).startswith("."):
+    name = os.path.basename(os.path.abspath(path))
+    if name == ".cetapod":
+        return False
+    if name.startswith("."):
         return True
     return _IS_WINDOWS and _has_hidden_attribute(path)
 
@@ -97,6 +101,15 @@ class SkippedDirectory(NamedTuple):
 
     path: str
     error: str
+
+
+def get_skipped_scan_extensions() -> set[str]:
+    """Read and normalize the exclusion setting once per directory walk."""
+    return {
+        value if value.startswith(".") else f".{value}"
+        for item in site_config.SCAN_SKIP_EXTENSIONS.split(",")
+        if (value := item.strip().lower())
+    }
 
 
 def walk_directory(
@@ -179,6 +192,7 @@ class _DirectoryWalk:
         self.skip_list = skip_list
         self.excluded = excluded
         self.real_excluded = tuple(os.path.realpath(folder) for folder in excluded)
+        self.skipped_extensions = get_skipped_scan_extensions()
         # The directories on the current path, to cut symlink loops.
         self.ancestors: set[_DirectoryIdentity] = set()
         self.skipped: list[SkippedDirectory] = []
@@ -239,8 +253,13 @@ class _DirectoryWalk:
                     continue
                 if os.path.isdir(fpath):
                     self.walk_subdirectory(fpath, real_path)
-                elif os.path.isfile(fpath):
+                elif (
+                    os.path.isfile(fpath)
+                    and extension(fpath) not in self.skipped_extensions
+                ):
                     self.callback.append(fpath)
+                elif os.path.isfile(fpath):
+                    continue
                 else:
                     logger.warning(
                         "skipping %s: neither a file nor a directory (broken symlink?)",
@@ -280,6 +299,7 @@ def walk_files(
             os.path.isfile(fpath)
             and not walk.left_out(fpath)
             and not walk.left_out_by_target(os.path.realpath(fpath))
+            and extension(fpath) not in walk.skipped_extensions
         ):
             walk.callback.append(fpath)
     # A file named on its own and inside a named folder is read once.
