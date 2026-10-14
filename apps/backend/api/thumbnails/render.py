@@ -18,6 +18,7 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 from PIL import Image
+import pillow_heif
 
 from api.editing.faces import place_after_regeneration
 from api.editing.thumbnail_source import (
@@ -46,6 +47,8 @@ from api.thumbnails.unreadable import UnreadableImageError, undecodable
 from api.video import color
 from api.video.ffmpeg_budget import thumbnail_threads
 from api.video.no_metadata import NO_METADATA
+
+pillow_heif.register_heif_opener()
 
 if TYPE_CHECKING:
     import numpy as np

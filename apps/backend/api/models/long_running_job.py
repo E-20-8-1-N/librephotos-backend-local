@@ -228,8 +228,10 @@ class LongRunningJob(models.Model):
     JOB_EMBED_NATURE_PHOTOS = 39
     JOB_MEASURE_FACES = 40
     JOB_EXPORT_MOVIE = 41
+    JOB_GENERATE_IM2TXT = 42
 
     JOB_TYPES = (
+        (JOB_GENERATE_IM2TXT, "Generate Image Captions"),
         (JOB_SCAN_PHOTOS, "Scan Photos"),
         (JOB_GENERATE_AUTO_ALBUMS, "Generate Event Albums"),
         (JOB_GENERATE_AUTO_ALBUM_TITLES, "Regenerate Event Titles"),
