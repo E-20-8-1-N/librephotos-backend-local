@@ -20,11 +20,12 @@ from api.directory_watcher.content_check import (
     resolve_folder,
 )
 from api.directory_watcher.removed_paths import detach_removed, plan_removal
+from api.directory_watcher.scan_jobs import delete_removed_path
 from api.drf.exceptions import Conflict
 from api.drf.params import parse_body
 from api.drf.request_user import request_user
 from api.faces.deduplicate import deduplicate_faces_job
-from api.jobs.queue import enqueue_job
+from api.jobs.queue import JobStep, run_chain_now
 from api.jobs.start import start_job
 from api.metadata.date_rules_job import reapply_date_rules_job
 from api.models import LongRunningJob
@@ -347,8 +348,17 @@ class BackendDeleteMissingPhotosView(APIView):
         user, path = user_from_path(
             parse_body(request, BackendPathRequest)["path"], must_exist=False
         )
-        job = enqueue_job(
-            user, LongRunningJob.JOB_DELETE_MISSING_PHOTOS, delete_missing_photos, user
+        [job] = run_chain_now(
+            user,
+            [
+                JobStep(
+                    LongRunningJob.JOB_DELETE_MISSING_PHOTOS,
+                    delete_removed_path,
+                    (user, path),
+                )
+            ],
+            exclusive=False,
+            dispatch="inline",
         )
         return Response(
             {

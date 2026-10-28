@@ -1,154 +1,71 @@
-"""Captioning a photo with the image captioning sidecar."""
-
-from __future__ import annotations
+"""Generate captions and Things with the external caption-generator container."""
 
 import logging
 import os
-from typing import TYPE_CHECKING, Any
 
-import requests
+from django.db import transaction
 
-from api.models.user import User
-from api.runtime import sidecars
+from api.classification import caption_generator
+from api.models.photo_caption import PhotoCaption
 from api.runtime.features import feature_enabled
-from api.runtime.http_timeouts import CAPTION
-from api.runtime.ml_models import captioning_model_selected
-
-if TYPE_CHECKING:
-    from api.models.photo_caption import PhotoCaption
 
 logger = logging.getLogger(__name__)
 
 
 class CaptionError(RuntimeError):
-    """The captioning sidecar answered, but not with a caption."""
-
-
-def generate_caption(image_path: str, prompt: str | None = None) -> str:
-    """A caption for the photo from the image captioning sidecar.
-
-    ``prompt`` steers the vision-language model; ``None`` asks for its plain
-    one-sentence caption. Which model runs is the sidecar's business: there is
-    one, and it is always available.
-
-    Raises ``CaptionError`` carrying the sidecar's own error message when it
-    could not caption the photo, so the reason (a missing model file, an
-    ONNX Runtime failure) ends up in the backend log instead of a bare
-    ``KeyError: 'caption'``. Connection and timeout errors propagate as-is.
-    """
-    json_data = {"image_path": image_path}
-    if prompt is not None:
-        json_data["prompt"] = prompt
-
-    try:
-        response = sidecars.post(
-            "image_captioning", "/generate-caption", json=json_data, timeout=CAPTION
-        )
-    except requests.HTTPError as error:
-        failed = error.response
-        # sidecars.post raises only through raise_for_status(), which always
-        # attaches the response.
-        assert failed is not None
-        raise CaptionError(
-            f"captioning sidecar returned HTTP {failed.status_code}: {_detail(failed)}"
-        ) from error
-
-    body = _body(response)
-    if "caption" not in body:
-        raise CaptionError(
-            f"captioning sidecar returned HTTP {response.status_code}: "
-            f"{_detail(response)}"
-        )
-    return body["caption"]
-
-
-def _body(response: requests.Response) -> dict[str, Any]:
-    try:
-        body = response.json()
-    except ValueError:
-        return {}
-    return body if isinstance(body, dict) else {}
-
-
-def _detail(response: requests.Response) -> str:
-    return (
-        _body(response).get("error") or response.text.strip() or "no caption in reply"
-    )
+    pass
 
 
 def captioning_available() -> bool:
-    """Whether captions may be generated now.
-
-    The ``IMAGE_CAPTIONING`` feature is on (environment flag and site switch)
-    and an admin picked a captioning model; "None" turns captioning off.
-    """
-    return feature_enabled("IMAGE_CAPTIONING") and captioning_model_selected()
+    return feature_enabled("IMAGE_CAPTIONING")
 
 
 def caption_photo(caption: PhotoCaption) -> str:
-    """Caption the photo with the captioning sidecar and store it; the caption.
+    if not generate_external_caption(caption):
+        raise CaptionError(
+            f"photo {caption.photo.image_hash} has no thumbnail to caption"
+        )
+    return str((caption.captions_json or {}).get("im2txt", ""))
 
-    The prompt carries the recognised person and the place when the user's
-    caption settings allow it. Stored as ``captions_json["im2txt"]`` (the
-    first model's name); the user's own ``user_caption`` is never touched.
-    Raises ``CaptionError`` when the photo has no readable big thumbnail or
-    the sidecar answers without a caption; connection errors propagate.
-    Does not check whether captioning is on: see ``captioning_available``.
+
+def generate_photo_caption(caption: PhotoCaption, commit: bool = True) -> bool:
+    """The manual caption action: regenerate caption and Things in the database.
+
+    Captioning Model is a legacy setting; the container owns its model and no
+    local model download is a prerequisite for this request.
     """
-    image_hash = caption.photo.image_hash
-    if uses_caption_generator():
-        if not generate_external_caption(caption):
-            raise CaptionError(f"photo {image_hash} has no thumbnail to caption")
-        return str((caption.captions_json or {}).get("im2txt", ""))
-
-    image_path = caption.resolve_thumbnail_path()
-    if image_path is None:
-        raise CaptionError(f"photo {image_hash} has no thumbnail to caption")
-
-    llm_settings = User.objects.get(username=caption.photo.owner).llm_settings
-    prompt = caption.caption_prompt(caption.caption_context(llm_settings))
-    logger.debug("Caption prompt: %s", prompt)
-
-    text = generate_caption(image_path=image_path, prompt=prompt)
-    text = text.replace("<start>", "").replace("<end>", "").strip()
-
-    caption.store_generated_caption(text)
-
-    logger.info("generated a caption for photo %s", image_hash)
-    logger.debug("caption for photo %s: %s", image_hash, text)
-    return text
-
-
-def generate_photo_caption(caption: PhotoCaption) -> bool:
-    """``caption_photo`` when captioning is on; whether a caption was stored.
-
-    Moved out of ``PhotoCaption`` so the model makes no sidecar calls
-    (#2336). Errors are logged, not raised.
-    """
-    if not captioning_available():
-        logger.info("Image captioning is disabled")
+    if not feature_enabled("IMAGE_CAPTIONING"):
         return False
-
     try:
-        caption_photo(caption)
+        return generate_external_caption(caption, commit=commit)
     except Exception:
         logger.exception(
-            "could not generate a caption for photo %s", caption.photo.image_hash
+            "Could not generate caption and Things for photo %s", caption.photo_id
         )
         return False
-    return True
 
 
-def uses_caption_generator() -> bool:
-    """Whether captions and Things are supplied by the external generator."""
-    from constance import config as site_config
+def generate_external_caption(
+    caption: PhotoCaption, commit: bool = True, *, force: bool = True
+) -> bool:
+    """Store both outputs without writing to media files or sidecars.
 
-    return site_config.CAPTIONING_MODEL == "caption_generator"
-
-
-def generate_external_caption(caption: PhotoCaption, commit: bool = True) -> bool:
-    """Store the caption and Things together, respecting both feature switches."""
-    from api.classification import caption_generator
+    Automatic jobs use ``force=False`` to reuse complete outputs. The manual
+    action explicitly regenerates. A reply is merged into the latest row so
+    an edit made while inference ran is kept.
+    """
+    caption_on = feature_enabled("IMAGE_CAPTIONING")
+    tags_on = feature_enabled("SCENE_CLASSIFICATION")
+    if not caption_on and not tags_on:
+        return False
+    existing = caption.captions_json or {}
+    infer = (
+        force
+        or (caption_on and not existing.get("im2txt"))
+        or (tags_on and existing.get("im2txt_tag") is None)
+    )
+    if not infer:
+        return True
 
     image_path = caption.resolve_thumbnail_path()
     if image_path is None:
@@ -156,13 +73,29 @@ def generate_external_caption(caption: PhotoCaption, commit: bool = True) -> boo
     text, tags = caption_generator.generate(
         image_path, os.path.splitext(image_path)[1].lower()
     )
-    captions = dict(caption.captions_json or {})
-    if text and feature_enabled("IMAGE_CAPTIONING"):
-        captions["im2txt"] = text
-    caption.captions_json = captions
-    if feature_enabled("SCENE_CLASSIFICATION"):
-        caption.store_caption_generator_tags(tags, commit=False)
-    caption.recreate_search_captions()
-    if commit:
-        caption.save()
+    text = text.replace("<start>", "").replace("<end>", "").strip()
+    if caption_on and not text:
+        raise RuntimeError("Caption generator returned no caption")
+
+    if not commit:
+        _apply_reply(caption, (text, tags), (caption_on, tags_on))
+        return True
+
+    with transaction.atomic():
+        current = PhotoCaption.objects.select_for_update().get(pk=caption.pk)
+        _apply_reply(current, (text, tags), (caption_on, tags_on))
+        current.save(update_fields=["captions_json", "updated_at"])
+        caption.captions_json = current.captions_json
     return True
+
+
+def _apply_reply(
+    caption: PhotoCaption, reply: tuple[str, str], enabled: tuple[bool, bool]
+) -> None:
+    captions = dict(caption.captions_json or {})
+    if enabled[0]:
+        captions["im2txt"] = reply[0]
+    caption.captions_json = captions
+    if enabled[1]:
+        caption.store_caption_generator_tags(reply[1], commit=False)
+    caption.recreate_search_captions()

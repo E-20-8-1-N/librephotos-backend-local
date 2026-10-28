@@ -27,6 +27,21 @@ The job does not run by itself after a scan. When you have added new photos, cli
 
 The **Captions** section is only shown while captioning is on: the **Image captioning** switch in the [Features card](./feature-toggles.md#site-settings-switches) is on and `Captioning model` is not `None`. When the captioning model is not downloaded yet, the job downloads it first and then starts captioning.
 
+## dev-upstream fork behavior (not released upstream)
+
+This fork uses an external `caption-generator` container for both automatic scan
+generation and the manual caption action. Generated captions and Things are saved
+in LibrePhotos only, with no changes to media files or XMP sidecars. Saving a
+caption in the lightbox also updates only the database.
+
+To write a caption into file metadata, explicitly call
+`PATCH /api/photos/<photo_id>/metadata/` with `{"caption": "caption"}`. It follows
+the photo owner's metadata write preference. In **Media File** mode, this writes
+`EXIF:ImageDescription` for photos or `Keys:Description` for videos; **Sidecar
+File** writes XMP, and **Off** keeps the caption in LibrePhotos only. See the
+[integration reference](../installation/environment-variables.md#dev-upstream-integration-not-released-upstream)
+for configuration and retry behavior.
+
 ## Which model writes the captions?
 
 Captions come from [LFM2.5-VL](https://huggingface.co/LiquidAI/LFM2.5-VL-450M), a small vision-language model from Liquid AI that runs on ONNX Runtime like every other model in LibrePhotos. There is nothing to pick: the files (about 370 MB) are fetched with the other models while captioning is on. <Since version="1.4.0" /> With captioning turned off they are not downloaded; turning it on again downloads them when you save the site settings or ask for a caption. The model needs about 0.9 GB of RAM while it captions and takes a few seconds per photo on an older desktop CPU, under a second on a recent one.

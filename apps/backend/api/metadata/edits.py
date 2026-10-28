@@ -27,9 +27,10 @@ edit history that revert works from), bumps ``Photo.last_modified`` so the
 mobile delta feed and the clients' caches see the change, refreshes
 ``PhotoSearch`` where the field is indexed, and writes the value back to the
 file or sidecar when the owner syncs metadata to disk. Write-back covers the
-rating, the capture date, the caption, the keywords (#2289) and the location
-(#2290), and the rights: copyright, creator and license (#425); the title is
-not written to files yet. Tags are the keywords
+rating, the capture date, the keywords and the location (#2290), and the
+rights: copyright, creator and license (#425); the title is not written to
+files yet. Only the single-photo metadata PATCH writes captions (#2289); other
+caption edits stay in the database. Tags are the keywords
 the user edits (#2230): ``tags_changed`` writes the tags an edit of the tag
 endpoints touched, which have no edit history.
 
@@ -68,7 +69,11 @@ from api.metadata.jobs import (
 )
 from api.metadata.photo_datetime import extract_date_time
 from api.metadata.photo_reader import read_file_values
-from api.metadata.photo_writer import write_photo_metadata_on_commit, write_target
+from api.metadata.photo_writer import (
+    write_caption_on_commit,
+    write_photo_metadata_on_commit,
+    write_target,
+)
 from api.metadata.rating_claim import (
     forget_unwritten_file_ratings,
     rating_edits_of,
@@ -601,23 +606,15 @@ def set_caption(photo: Photo, text: str, user: User) -> str:
     """Set the photo's caption, the one the lightbox shows; return it as stored.
 
     It is indexed for search and its #hashtags become hashtag albums
-    (``PhotoCaption.apply_user_caption``). A changed caption is written to the
-    file or sidecar as its description (#2289).
+    (``PhotoCaption.apply_user_caption``). This setter changes the database only;
+    the single-photo metadata PATCH explicitly requests caption persistence.
     """
-    stored, changed = _apply_caption(photo, text, user)
-    if changed:
-        queue_field_write(user, [photo.id], CAPTION)
-    return stored
-
-
-def _apply_caption(photo: Photo, text: str, user: User) -> tuple[str, bool]:
-    """``set_caption`` without the write-back; the caption and whether it changed."""
     caption_instance, _ = PhotoCaption.objects.get_or_create(photo=photo)
     stored, old = caption_instance.replace_user_caption(text)
     if stored == old:
-        return stored, False
+        return stored
     _record(user, CAPTION, [Change(photo.id, old, stored)])
-    return stored, True
+    return stored
 
 
 # -------------------------------------------------------------------- keywords
@@ -867,12 +864,17 @@ def apply_rights_default_on_scan(photo: Photo) -> None:
 
 
 def apply_updates(
-    photos: QuerySet[Photo], updates: Mapping[str, object], user: User
+    photos: QuerySet[Photo],
+    updates: Mapping[str, object],
+    user: User,
+    *,
+    persist_caption: bool = False,
 ) -> list[Photo]:
     """Apply validated metadata API ``updates`` to ``photos``; return the photos.
 
     ``updates`` is the validated data of ``PhotoMetadataUpdateSerializer``:
-    ``rating``, ``caption``, ``keywords`` and the text fields.
+    ``rating``, ``caption``, ``keywords`` and the text fields. Only the
+    single-photo metadata PATCH opts into ``persist_caption``.
     """
     targets = list(photos)
     if not targets:
@@ -881,7 +883,6 @@ def apply_updates(
         rating = updates[RATING]
         assert isinstance(rating, int)
         set_rating(Photo.objects.filter(id__in=[p.id for p in targets]), rating, user)
-    captioned: list[uuid.UUID] = []
     tagged: list[uuid.UUID] = []
     righted: list[uuid.UUID] = []
     changed_tags: set[str] = set()
@@ -889,8 +890,7 @@ def apply_updates(
         if CAPTION in updates:
             caption = updates[CAPTION]
             assert isinstance(caption, str)
-            if _apply_caption(photo, caption, user)[1]:
-                captioned.append(photo.id)
+            set_caption(photo, caption, user)
         if KEYWORDS in updates:
             keywords = updates[KEYWORDS]
             assert keywords is None or isinstance(keywords, list)
@@ -899,11 +899,12 @@ def apply_updates(
                 changed_tags |= changed
         if _apply_text_updates(photo, updates, user):
             righted.append(photo.id)
-    # One job writes every changed caption, one every changed tag, one the
-    # changed rights.
-    queue_field_write(user, captioned, CAPTION)
+    # One job writes every changed tag, one the changed rights.
     queue_keyword_write(user, tagged, changed_tags)
     queue_field_write(user, righted, RIGHTS)
+    if persist_caption and CAPTION in updates:
+        for photo in targets:
+            write_caption_on_commit(photo)
     return targets
 
 

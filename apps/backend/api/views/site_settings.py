@@ -34,7 +34,6 @@ from api.runtime.features import (
     site_setting_key,
 )
 from api.runtime.ml_models import (
-    captioning_model_selected,
     do_all_models_exist,
     feature_model_ready,
     latest_model_download,
@@ -114,11 +113,7 @@ def _captioning_available(config: dict[str, Any]) -> bool:
     captions can be generated (#2211).
     """
     feature: Feature = "IMAGE_CAPTIONING"
-    return (
-        not feature_locked(feature)
-        and bool(config[site_setting_key(feature)])
-        and captioning_model_selected(config["CAPTIONING_MODEL"])
-    )
+    return not feature_locked(feature) and bool(config[site_setting_key(feature)])
 
 
 def _things_available(config: dict[str, Any]) -> bool:

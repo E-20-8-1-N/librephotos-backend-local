@@ -9,6 +9,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from api.drf.request_user import request_user
+from api.faces.people import refresh_person_search
 from api.models import Face, Person, PersonGroup, Photo, User
 from api.serializers.fields import loaded_list
 
@@ -218,6 +219,8 @@ class PersonSerializer(serializers.ModelSerializer):
         try:
             with transaction.atomic():
                 instance.save(update_fields=fields)
+                if "name" in fields:
+                    refresh_person_search(instance, self._requester())
         except IntegrityError:
             raise _name_taken_error(instance.name) from None
         return instance

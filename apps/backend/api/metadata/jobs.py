@@ -58,7 +58,7 @@ def queue_field_write(user: User, photo_ids: list[uuid.UUID], field: str) -> Non
     """
     from api.metadata.photo_writer import FIELD_WRITERS, write_target
 
-    if field not in FIELD_WRITERS:
+    if field not in FIELD_WRITERS or field == "caption":
         raise ValueError(f"{field} is not written to files")
     use_sidecar = write_target(user)
     if not photo_ids or use_sidecar is None:

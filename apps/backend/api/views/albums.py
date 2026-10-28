@@ -29,7 +29,7 @@ from api.drf.request_user import request_user
 from api.faces.groups import set_person_groups
 from api.faces.labels import PersonGoneError, relabel_faces
 from api.faces.merge import merge_people
-from api.faces.people import delete_people
+from api.faces.people import delete_person
 from api.models import (
     AlbumCollection,
     AlbumPlace,
@@ -139,7 +139,7 @@ class PersonViewSet(
         return qs
 
     def perform_destroy(self, instance: Person) -> None:
-        delete_people(Person.objects.filter(pk=instance.pk))
+        delete_person(instance, request_user(self.request))
 
     @extend_schema(
         description=(

@@ -193,6 +193,14 @@ always empty. The tags come from `GET /api/photos/{photo_id}/metadata/raw/` inst
 
 ## What LibrePhotos writes
 
+For this fork's **dev-upstream integration** (not released upstream), only
+`PATCH /api/photos/<photo_id>/metadata/` with a `caption` field writes a caption
+to disk. Generation, lightbox edits, bulk edits and caption reverts update the
+database only. The PATCH uses `EXIF:ImageDescription` for photos and
+`Keys:Description` for videos in media-file mode. See the
+[integration reference](../installation/environment-variables.md#dev-upstream-integration-not-released-upstream)
+for the owner's write preferences and file-write retries.
+
 With `Off`, the default, LibrePhotos never writes to your files. A scan never writes either: it
 only reads. With `Save to sidecar` or `Save to media file`, these edits are written after they are
 saved in LibrePhotos. An edit of many photos at once (a rating, **Change date and time…**, a
