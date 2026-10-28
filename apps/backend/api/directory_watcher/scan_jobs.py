@@ -39,7 +39,6 @@ from api.directory_watcher.processing_jobs import (
     add_geolocation,
     generate_ocr,
     generate_im2txt_captions,
-    generate_tags,
     ocr_has_work,
     probe_videos,
     queue_ocr_followup,

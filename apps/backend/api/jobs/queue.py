@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 import threading
 from datetime import datetime
 from functools import partial
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from uuid import UUID
 
 from django import db
@@ -147,10 +147,14 @@ def _add_in_order(
         )
 
 
+Dispatch = Literal["thread", "inline"]
+
+
 def _run_inline(
     prerequisites: Sequence[Task],
     steps: Sequence[JobStep],
     jobs: Sequence[LongRunningJob],
+    dispatch: Dispatch,
 ) -> None:
     try:
         for prerequisite in prerequisites:
@@ -162,20 +166,24 @@ def _run_inline(
         logger.exception("Immediate job orchestration failed")
         for job in jobs:
             job.fail(error=error)
+        if dispatch == "inline":
+            raise
     finally:
-        db.connections.close_all()
+        if dispatch == "thread":
+            db.connections.close_all()
 
 
-def _start_in_thread(
+def _run_now(
     prerequisites: Sequence[Task],
     steps: Sequence[JobStep],
     jobs: Sequence[LongRunningJob],
+    dispatch: Dispatch,
 ) -> None:
-    threading.Thread(
-        target=partial(_run_inline, prerequisites, steps, jobs),
-        name=f"job-{jobs[0].job_id}",
-        daemon=True,
-    ).start()
+    run = partial(_run_inline, prerequisites, steps, jobs, dispatch)
+    if dispatch == "inline":
+        run()
+        return
+    threading.Thread(target=run, name=f"job-{jobs[0].job_id}", daemon=True).start()
 
 
 def _check_steps(steps: Sequence[JobStep]) -> None:
@@ -229,11 +237,12 @@ def run_chain_now(
     *,
     prerequisites: Sequence[Task] = (),
     exclusive: bool = True,
+    dispatch: Dispatch = "thread",
 ) -> list[LongRunningJob]:
     _check_steps(steps)
     with transaction.atomic():
         jobs = _create_chain_jobs(user, steps, exclusive)
-        transaction.on_commit(partial(_start_in_thread, prerequisites, steps, jobs))
+        transaction.on_commit(partial(_run_now, prerequisites, steps, jobs, dispatch))
     return jobs
 
 

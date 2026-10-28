@@ -307,11 +307,8 @@ def _is_model_selected(model: MlModel) -> bool:
     """
     model_type = model["type"]
     if model_type == MlTypes.CAPTIONING:
-        return (
-            feature_enabled("IMAGE_CAPTIONING")
-            and captioning_model_selected()
-            and site_config.CAPTIONING_MODEL != "caption_generator"
-        )
+        # The external container owns its caption/tag model.
+        return False
     if model_type == MlTypes.CLIP:
         # Tags, semantic search and similar photos: always needed.
         return True
@@ -960,8 +957,6 @@ def ocr_model_exists(name: str) -> bool:
 # clustering, reverse geocoding and video import need none.
 FEATURE_MODEL_TYPES: dict[Feature, str] = {
     "FACE_DETECTION": MlTypes.FACE_RECOGNITION,
-    "IMAGE_CAPTIONING": MlTypes.CAPTIONING,
-    "SCENE_CLASSIFICATION": MlTypes.CLIP,
 }
 
 
@@ -976,13 +971,6 @@ def feature_model_ready(
     """
     model_type = FEATURE_MODEL_TYPES.get(feature)
     if model_type is None:
-        return None
-    if (
-        feature in ("IMAGE_CAPTIONING", "SCENE_CLASSIFICATION")
-        and captioning_model == "caption_generator"
-    ):
-        return None
-    if model_type == MlTypes.CAPTIONING and _is_model_not_selected(captioning_model):
         return None
     model_folder = _models_folder()
     return all(
