@@ -250,7 +250,7 @@ def _is_model_selected(model: MlModel) -> bool:
     """
     model_type = model["type"]
     if model_type == MlTypes.CAPTIONING:
-        # The external container owns its caption/tag model.
+        # The inference server owns its caption/Thing model.
         return False
     if model_type == MlTypes.CLIP:
         # Tags, semantic search and similar photos: always needed.

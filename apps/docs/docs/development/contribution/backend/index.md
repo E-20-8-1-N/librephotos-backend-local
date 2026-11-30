@@ -174,6 +174,22 @@ Every model runs on [ONNX Runtime](https://onnxruntime.ai/); there is no PyTorch
 
 #### Image Captioning
 
+_dev-upstream fork, not released upstream:_ caption and Thing jobs run in
+Django-Q and `api/classification/caption_generator.py` calls the external
+inference server directly using OpenAI-compatible chat completions. It sends
+thumbnail bytes and requests a JSON schema with `caption`, `objects` and
+`texts`, accepting streamed content without mixing in model reasoning. A
+process-shared file lock in `api/jobs/queue.py` serializes caption inference;
+jobs recheck saved outputs after acquiring it and discard cancelled results.
+`api/classification/captioning.py` merges results into the current database row
+without holding a database transaction during inference. The manual caption
+API remains synchronous. No Docker SDK, separate caption service, shared
+thumbnail mount or caption-cache database is needed. See the
+[integration configuration](../../../installation/environment-variables.md#dev-upstream-integration-not-released-upstream).
+
+The following describes the retained upstream built-in captioner, not the
+fork's active caption path:
+
 Captions are generated on demand by the image captioning service (`service/image_captioning/`, port 8007), which runs Liquid AI's LFM2.5-VL-450M as three ONNX graphs (SigLIP 2 NaFlex vision encoder, token embedding, merged LFM2 decoder with its key/value and convolution caches), driven by `service/image_captioning/lfm2_vl.py` with greedy decoding. The `Captioning Model` site setting is `lfm2_vl_450m` or `none`; the model files are always downloaded so turning captioning on never waits.
 
 The request carries a prompt. `PhotoCaption.generate_captions_im2txt` builds it from the user's caption-context switches (`User.llm_settings`, a historical name): the recognised person's name and the geocoded place go into the prompt, and the model writes them into the caption itself. There is no separate LLM pass any more. Photos are always fed as one tile of at most 256 image tokens; see the module docstring for why.

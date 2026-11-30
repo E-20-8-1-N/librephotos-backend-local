@@ -26,7 +26,7 @@ ARG GIT_HASH=unknown
 RUN yarn run build && echo "${GIT_HASH}" > dist/git_hash.txt
 
 # Second stage: Build the backend with frontend included
-FROM reallibrephotos/librephotos-base:${BASE_TAG}
+FROM cetapod/photos-base:${BASE_TAG}
 
 ARG DEBUG
 ARG MLVALIDATION

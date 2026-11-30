@@ -33,6 +33,7 @@ from api.jobs.queue import enqueue_task
 from api.mime import CV2_DECODABLE_EXTENSIONS, extension
 from api.models import Face, LongRunningJob, Photo, User
 from api.models.album_thing import AlbumThing
+from api.models.long_running_job import JobCancelledError
 from api.models.photo_caption import PhotoCaption
 from api.models.photo_ocr import PhotoOcr
 from api.runtime import sidecars
@@ -180,7 +181,7 @@ def _record_photo_error(photo: Photo, err: Exception) -> str:
 
 
 def _untagged_photos(user: User) -> QuerySet[Photo]:
-    """Photos of ``user`` that carry no caption-generator Things."""
+    """Photos of ``user`` that carry no caption Things."""
     return Photo.objects.owned_by(user).filter(
         Q(caption_instance__isnull=True)
         | Q(caption_instance__captions_json__isnull=True)
@@ -291,8 +292,10 @@ def generate_im2txt_job(photo_id: UUID, job_id: UUID | str) -> None:
         if feature_enabled("IMAGE_CAPTIONING") or feature_enabled(
             "SCENE_CLASSIFICATION"
         ):
-            if not generate_external_caption(caption, force=False):
+            if not generate_external_caption(caption, force=False, job_id=job_id):
                 raise RuntimeError("No caption or Things were generated")
+    except JobCancelledError:
+        return
     except Exception as failure:
         error = _record_photo_error(photo, failure)
     update_scan_counter(job_id, error is not None, error)

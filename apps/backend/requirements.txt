@@ -105,7 +105,5 @@ pyclipper==1.4.0
 
 # Dependencies for SVG image support
 cairosvg==2.9.1
-# Dependencies for Docker support to run management command
-docker==7.2.0
 # For PAM authentication support
 django-pam==3.0.1

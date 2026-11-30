@@ -111,7 +111,7 @@ def calculate_query_embeddings(query: str | None) -> tuple[list[float], float]:
 
 
 def generate_photo_tags(caption: PhotoCaption, commit: bool = True) -> None:
-    """Generate Things and a caption together with the external container."""
+    """Generate Things and a caption together through the inference server."""
     if not feature_enabled("SCENE_CLASSIFICATION"):
         logger.info("Scene classification is disabled")
         return

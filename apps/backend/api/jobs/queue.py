@@ -17,6 +17,8 @@ receives the row's id as ``job_id`` and claims the row when it starts
   such as the per-photo pieces of a running job (they carry its ``job_id``)
   or untracked maintenance.
 - ``schedule_once`` / ``ensure_schedule``: django-q schedules.
+- ``caption_inference_slot``: share one inference slot between queued caption
+  tasks and the synchronous manual caption action, without another service.
 
 The ruff rule TID251 (``pyproject.toml``) fails any other module importing
 ``django_q.tasks``. ``transcode_cache`` fills its cache from a thread while a
@@ -28,16 +30,21 @@ from __future__ import annotations
 import inspect
 import logging
 import threading
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Literal, NamedTuple
 
 from django import db
+from django.conf import settings
+from django.core.files import locks
 from django.db import transaction
 from django_q.models import OrmQ, Schedule
 from django_q.tasks import AsyncTask, Chain, schedule
 
-from api.drf.exceptions import JobAlreadyRunning
+from api.drf.exceptions import JobAlreadyRunning, ServiceUnavailable
 from api.models.long_running_job import LongRunningJob
 from api.models.user import User
 
@@ -61,6 +68,32 @@ class JobStep(NamedTuple):
     func: TaskFunc
     args: tuple[object, ...] = ()
     kwargs: Mapping[str, object] | None = None
+
+
+@contextmanager
+def caption_inference_slot(check_cancelled: Callable[[], None]) -> Iterator[None]:
+    """Run one caption request at a time across web and Django-Q processes.
+
+    The OS releases the lock when a worker exits, including on a crash. Never
+    unlink the file: waiters must keep locking the same inode. No database
+    transaction stays open while a worker waits or inference runs.
+    """
+    path = Path(settings.MEDIA_ROOT) / ".caption-inference.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        deadline = time.monotonic() + settings.CAPTION_MODEL_TIMEOUT_SEC
+        while not locks.lock(handle, locks.LOCK_EX | locks.LOCK_NB):
+            check_cancelled()
+            if time.monotonic() >= deadline:
+                raise ServiceUnavailable(
+                    "Caption inference is busy", code="caption_inference_busy"
+                )
+            time.sleep(0.1)
+        try:
+            check_cancelled()
+            yield
+        finally:
+            locks.unlock(handle)
 
 
 def _check_call(step: JobStep) -> None:
