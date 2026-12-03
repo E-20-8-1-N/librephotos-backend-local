@@ -84,7 +84,5 @@ opencv-python-headless==5.0.0.93 ; sys_platform == "darwin"
 
 # Dependencies for SVG image support
 cairosvg==2.9.1
-# Dependencies for Docker support to run management command
-docker==7.2.0
 # For PAM authentication support
 django-pam==3.0.1

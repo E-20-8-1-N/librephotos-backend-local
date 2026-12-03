@@ -37,20 +37,6 @@ ENV IMAGE_TAG=${IMAGE_TAG}
 # process in the image, set before ONNX Runtime loads; 0 turns it back on.
 ENV ORT_DISABLE_TELEMETRY=1
 
-# Install necessary packages
-RUN apt-get update && apt-get install -y \
-    nano \
-    vim
-
-# Install HEIF support image libraries
-RUN apt-get install -y \
-    libheif1 \
-    libde265-0 \
-    libde265-dev \
-    x265 \
-    libvips \
-    && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /code
 
 # Install backend requirements first, so a source-only change reuses these layers
@@ -84,6 +70,7 @@ ENV GIT_HASH=${GIT_HASH}
 # The backend entrypoint. Its SERVE_FRONTEND block selects the no-proxy settings
 # (librephotos/settings/production_noproxy.py, shipped with the source above).
 ENV WEB_CONCURRENCY=4
+ENV WEB_MAX_REQUESTS=2000
 COPY deploy/docker/backend/entrypoint.sh /entrypoint.sh
 
 EXPOSE 8001

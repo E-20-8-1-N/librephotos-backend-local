@@ -851,7 +851,7 @@ def _queue_followup_jobs(
         )
     enqueue_chain(user, steps, exclusive=False)
 
-    # Caption-generator returns captions and Things together. Every scan queues
+    # Inference returns captions and Things together. Every scan queues
     # one combined job after thumbnails/metadata finish, without a special flag.
     enqueue_followup(
         user, LongRunningJob.JOB_GENERATE_IM2TXT, generate_im2txt_captions, user

@@ -29,8 +29,9 @@ The **Captions** section is only shown while captioning is on: the **Image capti
 
 ## dev-upstream fork behavior (not released upstream)
 
-This fork uses an external `caption-generator` container for both automatic scan
-generation and the manual caption action. Generated captions and Things are saved
+This fork calls the `inference` container directly for both automatic scan
+generation and the manual caption action. LibrePhotos manages the background
+queue, retries and cancellation; Generated captions and Things are saved
 in LibrePhotos only, with no changes to media files or XMP sidecars. Saving a
 caption in the lightbox also updates only the database.
 
@@ -43,6 +44,14 @@ File** writes XMP, and **Off** keeps the caption in LibrePhotos only. See the
 for configuration and retry behavior.
 
 ## Which model writes the captions?
+
+In this fork, the inference server's `VLM_MODEL_NAME` controls the
+model, defaulting to `Qwen3.5-9B-GGUF`. The legacy **Captioning Model** selection,
+including `None`, and the caption-context controls below do not affect this
+integration. To disable an output, use its feature switch in the Admin Area or
+the `FEATURE_IMAGE_CAPTIONING` / `FEATURE_SCENE_CLASSIFICATION` environment
+variables. The following model and context description applies to upstream's
+built-in captioner, not this fork's direct-inference path.
 
 Captions come from [LFM2.5-VL](https://huggingface.co/LiquidAI/LFM2.5-VL-450M), a small vision-language model from Liquid AI that runs on ONNX Runtime like every other model in LibrePhotos. There is nothing to pick: the files (about 370 MB) are fetched with the other models while captioning is on. <Since version="1.4.0" /> With captioning turned off they are not downloaded; turning it on again downloads them when you save the site settings or ask for a caption. The model needs about 0.9 GB of RAM while it captions and takes a few seconds per photo on an older desktop CPU, under a second on a recent one.
 

@@ -47,7 +47,7 @@ from api.jobs.worker import checkpoint
 from api.mime import CV2_DECODABLE_EXTENSIONS, extension
 from api.models import CountedJobItem, Face, LongRunningJob, Photo, User
 from api.models.album_thing import AlbumThing
-from api.models.long_running_job import JobSupersededError
+from api.models.long_running_job import JobCancelledError, JobSupersededError
 from api.models.photo import CategorySource
 from api.models.photo_caption import PhotoCaption
 from api.models.photo_ocr import PhotoOcr
@@ -300,7 +300,7 @@ def needs_thumbnails() -> Q:
 
 
 def needs_things() -> Q:
-    """Photos that carry no OpenCLIP tags: what an incremental Things run reads.
+    """Photos that carry no caption Things: what an incremental Things run reads.
 
     Over one-to-one relations only, so the library processing status can
     count it in one aggregate with the other stages (#2741).
@@ -313,7 +313,7 @@ def needs_things() -> Q:
 
 
 def _untagged_photos(user: User) -> QuerySet[Photo]:
-    """Photos of ``user`` that carry no OpenCLIP tags."""
+    """Photos of ``user`` that carry no caption Things."""
     return Photo.objects.owned_by(user).filter(needs_things())
 
 
@@ -526,8 +526,12 @@ def generate_im2txt_job(photo_id: UUID, job_id: UUID | str) -> None:
         if feature_enabled("IMAGE_CAPTIONING") or feature_enabled(
             "SCENE_CLASSIFICATION"
         ):
-            if not captioning.generate_external_caption(caption, force=False):
+            if not captioning.generate_external_caption(
+                caption, force=False, job_id=job_id
+            ):
                 raise RuntimeError("No caption or Things were generated")
+    except JobCancelledError:
+        return
     except Exception as failure:
         error = _record_photo_error(photo, failure)
     _count_photo(job_id, photo.pk, error is not None, error)

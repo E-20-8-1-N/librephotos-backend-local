@@ -70,20 +70,54 @@ both outputs. Missing captions and missing Things are picked up again on a
 later scan; completed outputs are reused.
 
 `POST /api/photosedit/generateim2txt/`, with `{"image_hash": "<photo hash>"}`,
-uses the same `caption-generator` container and explicitly regenerates both
+uses the same inference server and explicitly regenerates both
 outputs. Neither path needs a local **Captioning Model** download or selection.
 The legacy model setting, including `None`, does not gate these requests. The
 image-captioning and scene-classification feature switches control the two
 outputs independently.
 
-The external service sees the same thumbnail paths as the backend. Its health endpoint is
-checked first; an existing Docker container with the configured host name is
-started if needed, when the backend has Docker access. `/rushgenerate` receives
-`file_path` and `file_ext`. Replies can contain `caption`, `objects` and `texts`,
-or embed the latter sections in the caption. Things are stored in `im2txt_tag`,
-indexed for search and added to Things albums. OpenCLIP remains available for
-semantic search. Turning off the caption or Thing feature suppresses that part
-of the response independently. Replies may also provide `tag` or `tags` fields.
+_Not released upstream:_ the backend now calls the `inference` container's
+OpenAI-compatible `/v1/chat/completions` endpoint directly. It sends a JPEG of
+the rendered thumbnail, resized to at most 1024 pixels on either side, as an
+inline image. Inference does not need access to the photo library or thumbnail
+volumes. The configured model must support images and JSON-schema responses;
+the default is `Qwen3.5-9B-GGUF`, matching the previous helper's model. One
+structured response provides `caption`, `objects` and `texts`. Objects and
+visible text become Things, stored in `im2txt_tag`, indexed for search and added
+to Things albums. OpenCLIP remains available for semantic search.
+
+The streaming client accepts `delta` and `message` content and skips empty
+keepalives and non-content events such as loading progress, usage and timings,
+including events where `choices` is absent or null. It never uses model
+reasoning as a caption. Explicit upstream errors, including SSE `error` events,
+still fail generation and retain the upstream reason in the backend error log.
+Error bodies with a 429 or 5xx code receive the same bounded retries as HTTP
+errors. A stream with only metadata, no caption content or malformed caption
+JSON is not saved.
+
+Django-Q manages the automatic per-photo tasks, job progress and queued-job
+cancellation in LibrePhotos. The manual action still waits for its result in
+the request. A backend-managed file lock permits one caption inference request
+at a time across web and background workers and is released if a worker exits.
+After acquiring it, automatic tasks recheck the saved outputs so overlapping
+jobs reuse completed work. Cancelled tasks skip inference; if cancellation
+happens during inference, its result is discarded. Cancelling does not unload
+the model or guarantee that the inference server stops its current computation.
+There is no separate caption queue or SQLite caption cache. Timeouts, connection
+failures, interrupted streams, HTTP 429 and server errors get bounded retries
+with exponential backoff; other client errors and malformed responses do not.
+Turning off the caption or Thing feature suppresses that output independently.
+
+When updating an existing deployment, replace the `captionGenerator*` values
+with the `captionInference*` settings below and rebuild/restart the backend.
+Move any custom `VLM_MODEL_NAME` and `CAPTION_MODEL_TEMPERATURE` from the old
+helper to `vlmModelName` and `captionModelTemperature`. If its
+`LLAMA_SWAP_HOST` or `LLAMA_SWAP_PORT` was customized, use the corresponding URL
+in `inferenceUrl`. Existing captions and Things
+remain in LibrePhotos. Run `inference` separately and put the backend on the
+same Docker network, or configure a URL it can reach. LibrePhotos no longer
+starts Docker containers and needs no Docker socket access for captioning.
+
 Both automatic and manual generation save their captions and Things in the
 LibrePhotos database only, regardless of **Synchronize metadata to disk**.
 Generation never writes descriptions or keywords into the original media or
@@ -98,16 +132,21 @@ it as the `caption` field of `PATCH /api/photos/<photo_id>/metadata/`.
 | `SIDECAR_HOST` | `sidecarHost` | `127.0.0.1` | Host the shared sidecar client calls; use `backend` only if the services bind a reachable address through `SERVICE_HOST`. |
 | `FACE_IDLE_TIMEOUT_SECONDS` | `faceIdleTimeoutSeconds` | `60` | Idle time before the watchdog unloads the face model. |
 | `CLIP_IDLE_TIMEOUT_SECONDS` | `clipIdleTimeoutSeconds` | `45` | Idle time before the watchdog unloads the OpenCLIP model. |
-| `CAPTION_GENERATOR_HOST` | `captionGeneratorHost` | `caption-generator` | External service host and existing Docker container name. |
-| `CAPTION_GENERATOR_PORT` | `captionGeneratorPort` | `8020` | HTTP port. |
-| `CAPTION_GENERATOR_API_ENDPOINT` | `captionGeneratorApiEndpoint` | `rushgenerate` | Generation endpoint. |
-| `CAPTION_GENERATOR_HEALTH_ENDPOINT` | `captionGeneratorHealthEndpoint` | `health` | Readiness endpoint. |
-| `CAPTION_GENERATOR_TIMEOUT_SEC` | `captionGeneratorTimeoutSec` | `300` | Timeout per generation attempt. |
-| `CAPTION_GENERATOR_RETRIES` | `captionGeneratorRetries` | `5` | Retries after timeouts, connection failures or server errors. |
-| `CAPTION_GENERATOR_RETRY_BACKOFF` | `captionGeneratorRetryBackoff` | `2.0` | Initial retry delay in seconds, doubled for each generation retry. |
-| `CAPTION_GENERATOR_STARTUP_TIMEOUT_SEC` | `captionGeneratorStartupTimeoutSec` | `120` | Time to wait for a started container to become healthy. |
+| `INFERENCE_HOST` | `inferenceHost` | `inference` | Inference server host; only builds the default `INFERENCE_URL` when that is unset. |
+| `INFERENCE_PORT` | `inferencePort` | `8081` | Inference server port; only builds the default `INFERENCE_URL` when that is unset. |
+| `INFERENCE_URL` | `inferenceUrl` | `http://inference:8081/v1/chat/completions` | Full OpenAI-compatible chat-completions URL reachable by the backend. |
+| `VLM_MODEL_NAME` | `vlmModelName` | `Qwen3.5-9B-GGUF` | Vision-language model name configured on inference. |
+| `CAPTION_MODEL_TEMPERATURE` | `captionModelTemperature` | `0` | Sampling temperature. |
+| `CAPTION_MODEL_MAX_TOKENS` | `captionModelMaxTokens` | `1024` | Maximum generated tokens per request, at least 1. |
+| `CAPTION_MODEL_TIMEOUT_SEC` | `captionModelTimeoutSec` | `900` | Generation/read timeout per attempt and maximum wait for the inference slot, in seconds, at least 1. Connection timeout is 5 seconds. |
+| `CAPTION_MODEL_RETRIES` | `captionModelRetries` | `5` | Retries after transient failures, at least 0. |
+| `CAPTION_MODEL_RETRY_BACKOFF` | `captionModelRetryBackoff` | `2.0` | Initial retry delay in seconds, at least 0.1, doubled for each retry. |
 | `OMP_NUM_THREADS` | _(none)_ | `1` in Docker | OpenMP thread limit inherited by helper services. |
 | `MKL_NUM_THREADS` | _(none)_ | `1` in Docker | MKL thread limit inherited by helper services. |
+| `TORCH_NUM_THREADS` | _(none)_ | `1` in Docker | PyTorch thread limit inherited by helper services. |
+| `ORT_NUM_THREADS` | _(none)_ | `1` in Docker | ONNX Runtime thread limit inherited by helper services. |
+| `NUMEXPR_MAX_THREADS` | _(none)_ | `1` in Docker | NumExpr thread limit inherited by helper services. |
+| `DISABLE_CUDA_CACHE` | _(none)_ | `0` | `1` sets `PYTORCH_NO_CUDA_MEMORY_CACHING=1` for every process in the container. |
 
 Photon is available as `photon` for the map provider. Reverse-geocode search
 labels include additional places omitted from the provider's address.

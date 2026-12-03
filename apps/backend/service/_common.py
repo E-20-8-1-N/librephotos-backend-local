@@ -1,7 +1,6 @@
 import gc
 import logging
 import sys
-import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -25,32 +24,6 @@ class _State:
 
 def logger(name: str) -> logging.Logger:
     return configure_standalone(name)
-
-
-class BackgroundLoad:
-    def __init__(self, work: Callable[[], object], log: logging.Logger) -> None:
-        self._work = work
-        self._logger = log
-        self._thread: threading.Thread | None = None
-
-    def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
-
-    def start(self) -> None:
-        if self.running():
-            return
-        self._thread = threading.Thread(
-            target=self._run, name=f"{self._logger.name}-load", daemon=True
-        )
-        self._thread.start()
-
-    def _run(self) -> None:
-        try:
-            self._work()
-        except Exception:
-            self._logger.exception(
-                "%s: loading in the background failed", self._logger.name
-            )
 
 
 def replica_index() -> int:

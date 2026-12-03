@@ -145,10 +145,11 @@ class ExternalTagsDoNotStoreEmbeddingsTest(TestCase):
     def _tag(self, body):
         return self._tag_again(body, force=False)
 
-    def test_one_run_gives_caption_and_things_without_a_search_embedding(self):
+    def test_one_run_gives_caption_and_things_without_a_search_embedding(self) -> None:
         post = self._tag({"tags": {"tags": ["beach"], "embedding": [3.0, 4.0]}})
 
-        self.assertEqual(".webp", post.call_args.args[1])
+        self.assertEqual(1, len(post.call_args.args))
+        self.assertTrue(post.call_args.args[0].endswith(".webp"))
         self.photo.refresh_from_db()
         self.assertIsNone(self.photo.clip_embeddings)
         caption = PhotoCaption.objects.get(photo=self.photo)

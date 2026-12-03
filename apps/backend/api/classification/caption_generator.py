@@ -1,126 +1,232 @@
-"""The external caption-generator client, shared by caption and Thing jobs."""
+"""Call the inference server directly; Django-Q owns the caption jobs.
 
+Only rendered thumbnails are read here. Sending image bytes instead of a local
+path means inference needs neither the photo library nor protected_media mounted.
+"""
+
+import base64
+import json
 import logging
 import time
+from collections.abc import Callable
+from io import BytesIO
 
 import requests
 from django.conf import settings
+from PIL import Image
 
-from api.drf.exceptions import ServiceUnavailable
+from api.runtime.http_timeouts import CONNECT_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
+type JsonValue = (
+    str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
+)
 
-def _url(endpoint: str) -> str:
-    return (
-        f"http://{settings.CAPTION_GENERATOR_HOST}:{settings.CAPTION_GENERATOR_PORT}/"
-        f"{endpoint.lstrip('/')}"
-    )
+CAPTION_SYSTEM_PROMPT = """Describe the image in one plain-English paragraph.
+Identify visible objects thoroughly.
+Transcribe visible text, using an empty list when none is visible."""
+
+CAPTION_RESPONSE_FORMAT: dict[str, JsonValue] = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "caption",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "caption": {"type": "string"},
+                "objects": {"type": "array", "items": {"type": "string"}},
+                "texts": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["caption", "objects", "texts"],
+            "additionalProperties": False,
+        },
+    },
+}
 
 
-def _healthy() -> bool:
-    try:
-        response = requests.get(
-            _url(settings.CAPTION_GENERATOR_HEALTH_ENDPOINT), timeout=5
+class InferenceError(ValueError):
+    """An upstream error carried in a JSON or SSE body, even with HTTP 200."""
+
+    def __init__(self, error: object) -> None:
+        code: object = None
+        message = error
+        if isinstance(error, dict):
+            code = error.get("code")
+            message = error.get("message")
+        if isinstance(code, str) and len(code) == 3 and code.isdecimal():
+            code = int(code)
+        self.retryable = isinstance(code, int) and (code == 429 or 500 <= code < 600)
+        detail = " ".join(message.split())[:500] if isinstance(message, str) else ""
+        super().__init__(
+            f"Caption inference error: {detail or 'unspecified upstream error'}"
         )
-        return response.status_code == 200
-    except requests.RequestException:
-        return False
 
 
-def ensure_ready() -> bool:
-    """Check health, starting the existing Docker container when necessary."""
-    if _healthy():
-        return True
-    try:
-        import docker
-
-        client = docker.from_env()
-        try:
-            container = client.containers.get(settings.CAPTION_GENERATOR_HOST)
-            container.reload()
-            if container.status != "running":
-                container.start()
-        finally:
-            client.close()
-    except Exception:
-        logger.exception("Could not start the caption-generator container")
-        return False
-
-    deadline = time.monotonic() + settings.CAPTION_GENERATOR_STARTUP_TIMEOUT_SEC
-    while time.monotonic() < deadline:
-        if _healthy():
-            return True
-        time.sleep(settings.CAPTION_GENERATOR_RETRY_BACKOFF)
-    logger.error("Caption generator did not become healthy before the startup timeout")
-    return False
+def _image_url(image_path: str) -> str:
+    with Image.open(image_path) as source, source.convert("RGB") as image:
+        image.thumbnail((1024, 1024))
+        with BytesIO() as buffer:
+            image.save(buffer, format="JPEG", quality=90)
+            encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return f"data:image/jpeg;base64,{encoded}"
 
 
-def _text(body: dict[str, object], key: str) -> str:
-    value = body.get(key)
-    return value.strip() if isinstance(value, str) else ""
+def _payload(image_path: str) -> dict[str, JsonValue]:
+    return {
+        "model": settings.VLM_MODEL_NAME,
+        "messages": [
+            {"role": "system", "content": CAPTION_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": _image_url(image_path)}}
+                ],
+            },
+        ],
+        "stream": True,
+        "temperature": settings.CAPTION_MODEL_TEMPERATURE,
+        "max_tokens": settings.CAPTION_MODEL_MAX_TOKENS,
+        "response_format": CAPTION_RESPONSE_FORMAT,
+    }
 
 
-def parse_reply(body: dict[str, object]) -> tuple[str, str]:
-    """Split embedded objects/texts, with separate JSON fields as fallbacks."""
-    caption = _text(body, "caption")
-    objects, texts = "", ""
-    if "\nobjects:" in caption:
-        caption, remainder = caption.split("\nobjects:", 1)
-        objects, _, texts = remainder.partition("\ntexts:")
-    elif "\ntexts:" in caption:
-        caption, texts = caption.split("\ntexts:", 1)
-    objects = objects.strip() or _text(body, "objects")
-    texts = texts.strip() or _text(body, "texts")
-    tags = ", ".join(part for part in (objects, texts) if part)
-    if not tags:
-        supplied = body.get("tags") or body.get("tag")
-        if isinstance(supplied, dict):
-            supplied = supplied.get("tags")
-        if isinstance(supplied, list):
-            tags = ", ".join(
-                value.strip()
-                for value in supplied
-                if isinstance(value, str) and value.strip()
+def _content(body: object, field: str) -> str:
+    if not isinstance(body, dict):
+        raise ValueError("Caption inference returned a non-object response")
+    if body.get("error") is not None:
+        raise InferenceError(body["error"])
+    if field == "delta" and body.get("choices") is None:
+        # Proxies may interleave loading/progress, usage or timing events.
+        # Only stream metadata is optional; a JSON completion must have choices.
+        logger.debug("Ignoring caption stream metadata with keys %s", sorted(body))
+        return ""
+    if not isinstance(body.get("choices"), list):
+        raise ValueError("Caption inference returned no choices")
+    choices = body["choices"]
+    if not choices:  # Streaming usage-only events have no choices.
+        return ""
+    choice = choices[0]
+    if not isinstance(choice, dict):
+        raise ValueError("Caption inference returned an invalid choice")
+    if choice.get("finish_reason") in ("length", "content_filter"):
+        raise ValueError("Caption inference did not finish its response")
+    message = choice.get(field)
+    if field == "delta" and (message is None or message == {}):
+        message = choice.get("message") or message
+        if message is None and choice.get("finish_reason") == "stop":
+            return ""
+    if not isinstance(message, dict):
+        raise ValueError("Caption inference returned no message")
+    content = message.get("content")
+    # Reasoning is deliberately not used as a caption, even if it contains JSON.
+    if content is None:
+        return ""
+    if not isinstance(content, str):
+        raise ValueError("Caption inference returned non-text content")
+    return content
+
+
+def _stream_content(
+    response: requests.Response, check_cancelled: Callable[[], None] | None
+) -> str:
+    parts: list[str] = []
+    event_type = ""
+    deadline = time.monotonic() + settings.CAPTION_MODEL_TIMEOUT_SEC
+    for line in response.iter_lines(decode_unicode=True):
+        if check_cancelled is not None:
+            check_cancelled()
+        if time.monotonic() >= deadline:
+            raise requests.Timeout("Caption inference exceeded its time limit")
+        if not isinstance(line, str):
+            continue
+        if not line:
+            event_type = ""
+            continue
+        if line.startswith("event:"):
+            event_type = line.removeprefix("event:").strip()
+            continue
+        if not line.startswith("data:"):
+            continue
+        data = line.removeprefix("data:").strip()
+        if not data:
+            continue
+        if data == "[DONE]":
+            break
+        body: object = json.loads(data)
+        if event_type == "error":
+            raise InferenceError(
+                body.get("error", body) if isinstance(body, dict) else body
             )
-        elif isinstance(supplied, str):
-            tags = supplied.strip()
-    return caption.strip(), tags
+        parts.append(_content(body, "delta"))
+    return "".join(parts)
 
 
-def generate(image_path: str, file_ext: str) -> tuple[str, str]:
-    """Generate a caption and Things in one request, with bounded retries."""
-    if not ensure_ready():
-        raise ServiceUnavailable(
-            "Caption generator is unavailable", code="caption_generator_unavailable"
-        )
-    attempts = settings.CAPTION_GENERATOR_RETRIES + 1
+def _read_reply(
+    response: requests.Response, check_cancelled: Callable[[], None] | None
+) -> tuple[str, str]:
+    response.encoding = "utf-8"
+    if "application/json" in response.headers.get("Content-Type", "").lower():
+        content = _content(response.json(), "message")
+    else:
+        content = _stream_content(response, check_cancelled)
+    if not content.strip():
+        raise ValueError("Caption inference returned no caption content")
+    body: object = json.loads(content)
+    if not isinstance(body, dict) or not isinstance(body.get("caption"), str):
+        raise ValueError("Caption inference returned no caption")
+    things: list[str] = []
+    for field in ("objects", "texts"):
+        values = body.get(field)
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            raise ValueError(f"Caption inference returned invalid {field}")
+        things.extend(value.strip() for value in values if value.strip())
+    caption = body["caption"].strip()
+    if not caption and not things:
+        raise ValueError("Caption inference returned no caption or Things")
+    return caption, ", ".join(things)
+
+
+def _retryable(error: requests.RequestException | InferenceError) -> bool:
+    if isinstance(error, InferenceError):
+        return error.retryable
+    failed = error.response
+    return failed is None or failed.status_code >= 500 or failed.status_code == 429
+
+
+def generate(
+    image_path: str, *, check_cancelled: Callable[[], None] | None = None
+) -> tuple[str, str]:
+    """Generate both outputs with bounded, cancellation-aware network retries."""
+    if check_cancelled is not None:
+        check_cancelled()
+    payload = _payload(image_path)
+    attempts = settings.CAPTION_MODEL_RETRIES + 1
     for attempt in range(attempts):
+        if check_cancelled is not None:
+            check_cancelled()
         try:
-            response = requests.post(
-                _url(settings.CAPTION_GENERATOR_API_ENDPOINT),
-                json={"file_path": image_path, "file_ext": file_ext},
-                timeout=settings.CAPTION_GENERATOR_TIMEOUT_SEC,
-            )
-            response.raise_for_status()
-            body = response.json()
-            if not isinstance(body, dict):
-                raise ValueError("Caption generator returned a non-object response")
-            caption, tags = parse_reply(body)
-            if not caption and not tags:
-                raise ValueError("Caption generator returned no caption or Things")
-            return caption, tags
+            with requests.post(
+                settings.INFERENCE_URL,
+                json=payload,
+                stream=True,
+                timeout=(CONNECT_TIMEOUT, settings.CAPTION_MODEL_TIMEOUT_SEC),
+            ) as response:
+                response.raise_for_status()
+                return _read_reply(response, check_cancelled)
         except (
+            InferenceError,
             requests.Timeout,
             requests.ConnectionError,
             requests.HTTPError,
+            requests.exceptions.ChunkedEncodingError,
         ) as error:
-            failed = getattr(error, "response", None)
-            if attempt + 1 == attempts or (
-                failed is not None and failed.status_code < 500
-            ):
+            if attempt + 1 == attempts or not _retryable(error):
                 raise
-            delay = settings.CAPTION_GENERATOR_RETRY_BACKOFF * 2**attempt
-            logger.warning("Caption request failed, retrying in %.1f seconds", delay)
+            if check_cancelled is not None:
+                check_cancelled()
+            delay = settings.CAPTION_MODEL_RETRY_BACKOFF * 2**attempt
+            logger.warning("Caption inference failed, retrying in %.1f seconds", delay)
             time.sleep(delay)
-    raise RuntimeError("Caption generator exhausted its retries")
+    raise RuntimeError("Caption inference exhausted its retries")
