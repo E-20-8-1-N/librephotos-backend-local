@@ -28,6 +28,9 @@ backends. New PAM accounts are active staff/superusers, matching dev-upstream.
 The host PAM configuration and account files must be available inside the
 container. Access tokens last 60 minutes. New users default **Synchronize metadata
 to disk** to **Media File**; existing preferences are preserved.
+
+<Since version="1.8.0" /> Both Docker backend images install the `linux-pam` runtime needed by PAM authentication. If login fails with `OSError: libpam.so.0: cannot open shared object file`, rebuild the backend or unified image and recreate the container. The missing library prevents Django from loading its authentication backends, so it also blocks login with a LibrePhotos password, not just system accounts. No account or password reset is needed.
+
 With **Media File**, explicit single-photo metadata PATCH caption edits are
 written into the original photo's `EXIF:ImageDescription` or the original video's
 `Keys:Description`. **Sidecar File** writes the XMP sidecar instead. Clearing a

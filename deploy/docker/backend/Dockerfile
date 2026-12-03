@@ -13,6 +13,8 @@ ENV IMAGE_TAG ${IMAGE_TAG}
 # process in the image, set before ONNX Runtime loads; 0 turns it back on.
 ENV ORT_DISABLE_TELEMETRY=1
 
+RUN apk add --no-cache linux-pam
+
 WORKDIR /code
 # Build context is the monorepo root; source lives under apps/backend/.
 # Requirements go in first, so a source-only change reuses the install layers.

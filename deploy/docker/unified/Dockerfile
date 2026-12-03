@@ -37,6 +37,8 @@ ENV IMAGE_TAG=${IMAGE_TAG}
 # process in the image, set before ONNX Runtime loads; 0 turns it back on.
 ENV ORT_DISABLE_TELEMETRY=1
 
+RUN apk add --no-cache linux-pam
+
 WORKDIR /code
 
 # Install backend requirements first, so a source-only change reuses these layers

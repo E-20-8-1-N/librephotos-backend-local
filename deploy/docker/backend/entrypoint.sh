@@ -49,8 +49,6 @@ if [[ "${DISABLE_CUDA_CACHE:-0}" = "1" ]]; then
   export PYTORCH_NO_CUDA_MEMORY_CACHING=1
 fi
 
-set -e
-
 echo "LibrePhotos starting..."
 
 # An NVIDIA GPU passed to the container: show it and default to the first one.
@@ -102,8 +100,8 @@ startup_phase starting >/dev/null
 python -m librephotos.startup_page serve --status-file "$startup_status_file" "${startup_page_args[@]}" &
 startup_page_pid=$!
 stop_startup_page() {
-    kill "$startup_page_pid" 2>/dev/null
-    wait "$startup_page_pid" 2>/dev/null
+    kill "$startup_page_pid" 2>/dev/null || true
+    wait "$startup_page_pid" 2>/dev/null || true
 }
 # docker stop while the page is up (bash is PID 1 and ignores SIGTERM unless
 # it traps it): stop the page and end, instead of waiting for the SIGKILL.
