@@ -28,6 +28,9 @@ backends. New PAM accounts are active staff/superusers, matching dev-upstream.
 The host PAM configuration and account files must be available inside the
 container. Access tokens last 60 minutes. New users default **Synchronize metadata
 to disk** to **Media File**; existing preferences are preserved.
+
+<Since version="1.8.0" /> Both Docker backend images install the `linux-pam` runtime needed by PAM authentication. If login fails with `OSError: libpam.so.0: cannot open shared object file`, rebuild the backend or unified image and recreate the container. The missing library prevents Django from loading its authentication backends, so it also blocks login with a LibrePhotos password, not just system accounts. No account or password reset is needed.
+
 With **Media File**, explicit single-photo metadata PATCH caption edits are
 written into the original photo's `EXIF:ImageDescription` or the original video's
 `Keys:Description`. **Sidecar File** writes the XMP sidecar instead. Clearing a
@@ -164,6 +167,17 @@ httpPort=3010 docker compose -f docker-compose.unified.yml -f docker-compose.cet
 This builds the current unified Dockerfile, serves port 3010, mounts `/mnt` at
 `/data` and host account configuration read-only, and uses PostgreSQL 18. The
 database and other environment values still come from your `.env`.
+
+### TrueNAS SCALE PAM compatibility
+<Since version="1.8.0" />
+
+The Docker images automatically prepare PAM rules inside the container before starting LibrePhotos. With the existing read-only `/etc:/etc:ro` mount, no host-side generation command, extra PAM configuration mount, environment variable or privileged container is needed. Rebuild the image and recreate the app to install this support.
+
+TrueNAS uses Debian's `@include` syntax, which the image's Linux PAM library does not understand. Startup translates those directives into native includes in a private directory under `/run/librephotos-pam`, retaining authentication and account rules, control flags and module arguments. Absolute includes within `/etc/pam.d` are redirected to the same private generation. The application keeps the `login` service and uses PAM's `pam_start_confdir` API to read the generated rules. It never writes to the host's `/etc`, copies password hashes or substitutes permissive authentication rules. A preparation failure stops startup instead of serving with partially generated rules.
+
+Each authentication request has its own PAM client and pins a complete generation. Restart the container after changing TrueNAS PAM rules to regenerate the copy. Password and account records still come from the mounted host files, not from a generated password database. Native installations that do not run the Docker entrypoint keep using the system PAM configuration.
+
+This is a high-trust custom integration: the container can read host account information. It does not supply missing TrueNAS-specific PAM modules or integrate with TrueNAS session tracking and 2FA. Existing account restrictions can still reject login. Do not weaken host account permissions or enable privileged mode to bypass a rejection.
 
 ### PostgreSQL v18+ Volume Mount Change
 

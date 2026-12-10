@@ -809,7 +809,8 @@ MIDDLEWARE = [
 # PAM and allauth add their authentication backends alongside the default
 # ModelBackend so that regular username/password login keeps working.
 AUTHENTICATION_BACKENDS = [
-    "django_pam.auth.backends.PAMBackend",
+    "api.accounts.pam.PAMBackend",
+    # "django_pam.auth.backends.PAMBackend",
     "django.contrib.auth.backends.ModelBackend",
     "allauth.account.auth_backends.AuthenticationBackend",
 ]

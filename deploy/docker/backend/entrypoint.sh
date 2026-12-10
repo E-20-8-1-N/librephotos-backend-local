@@ -49,8 +49,6 @@ if [[ "${DISABLE_CUDA_CACHE:-0}" = "1" ]]; then
   export PYTORCH_NO_CUDA_MEMORY_CACHING=1
 fi
 
-set -e
-
 echo "LibrePhotos starting..."
 
 # An NVIDIA GPU passed to the container: show it and default to the first one.
@@ -78,6 +76,11 @@ if ! mkdir -p "$logs_dir"; then
     exit 1
 fi
 
+if ! python -m librephotos.pam_setup; then
+    echo "PAM configuration could not be prepared; not starting LibrePhotos" >&2
+    exit 1
+fi
+
 # Unified image: serve the web app from Django (WhiteNoise) on port 8001, with
 # no proxy in front. The no-proxy settings import librephotos.settings.production
 # and override only what serving the frontend changes. manage.py, asgi.py and
@@ -102,8 +105,8 @@ startup_phase starting >/dev/null
 python -m librephotos.startup_page serve --status-file "$startup_status_file" "${startup_page_args[@]}" &
 startup_page_pid=$!
 stop_startup_page() {
-    kill "$startup_page_pid" 2>/dev/null
-    wait "$startup_page_pid" 2>/dev/null
+    kill "$startup_page_pid" 2>/dev/null || true
+    wait "$startup_page_pid" 2>/dev/null || true
 }
 # docker stop while the page is up (bash is PID 1 and ignores SIGTERM unless
 # it traps it): stop the page and end, instead of waiting for the SIGKILL.

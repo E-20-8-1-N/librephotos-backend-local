@@ -1,6 +1,38 @@
 {
   "checks": [
     {
+      "spec": "auth/PamConfiguration.tla",
+      "config": "auth/PamConfiguration.cfg",
+      "expect": "ok"
+    },
+    {
+      "spec": "auth/PamConfiguration.tla",
+      "config": "auth/PamConfigurationEarlyPublish.cfg",
+      "expect": {
+        "status": "invariant",
+        "name": "PublishedReady"
+      },
+      "mutation": "Publish a private PAM generation before every policy file is written"
+    },
+    {
+      "spec": "auth/PamConfiguration.tla",
+      "config": "auth/PamConfigurationSharedClient.cfg",
+      "expect": {
+        "status": "invariant",
+        "name": "NoCrossRequestGrant"
+      },
+      "mutation": "Share django-pam's mutable PAM client between concurrent authentication requests"
+    },
+    {
+      "spec": "auth/PamConfiguration.tla",
+      "config": "auth/PamConfigurationUnpinned.cfg",
+      "expect": {
+        "status": "invariant",
+        "name": "NoCrossRequestGrant"
+      },
+      "mutation": "Follow the current-generation symlink again during an authentication instead of pinning its resolved path"
+    },
+    {
       "spec": "derived/RotateRegen.tla",
       "config": "derived/RotateRegen.cfg",
       "expect": "ok"

@@ -56,6 +56,8 @@ The page never shows error messages or file paths, only the reason code; the det
 
 With Docker Compose, the backend's healthcheck asks `/api/healthz/ready`, so `docker compose ps` shows the backend as `starting` while it updates, `healthy` once it serves, and `unhealthy` after a failed update (the healthcheck gives an update 15 minutes before it counts). `/api/healthz` answers from the first seconds on, so scripts that wait for LibrePhotos to serve should ask `/api/healthz/ready` instead.
 
+<Since version="1.8.0" /> The Docker entrypoint treats stopping the temporary start-up page as a normal handoff to Uvicorn, including when that page has already exited. If a custom image stops after `production backend starting` with exit status 143, rebuild the image with the corrected entrypoint and recreate the container. A failed database backup or migration still prevents the backend from serving.
+
 ## Pages open during the upgrade {#open-pages}
 
 <Since version="1.7.0" /> A browser tab that was open while LibrePhotos was upgraded still runs the old web app. Its pages are loaded in parts as you open them, and the new release no longer has the old parts. When the tab asks for one of them, it reloads itself once and so loads the new web app. This can also happen when you only point at a link in the menu, because LibrePhotos loads the page behind it ahead of the click. If the part still fails to load within a minute of that reload (the server is not reachable, or a proxy serves something else for `/assets/`), the tab does not reload again and shows "Something went wrong" with **Reload**.
