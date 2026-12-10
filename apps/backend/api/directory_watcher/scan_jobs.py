@@ -39,6 +39,7 @@ from api.directory_watcher.processing_jobs import (
     add_geolocation,
     generate_ocr,
     generate_im2txt_captions,
+    generate_tags,
     ocr_has_work,
     probe_videos,
     queue_ocr_followup,
@@ -544,7 +545,7 @@ def _partition_scan_paths(
     file_groups: dict[tuple[str, str], list[str]] = defaultdict(list)
     sidecar_paths: list[str] = []
     takeout_names: dict[str, list[str]] = defaultdict(list)
-    for path in photo_list:
+    for path in dict.fromkeys(photo_list):
         if is_metadata(path):
             sidecar_paths.append(path)
         elif takeout.is_takeout_candidate(path):
@@ -1069,16 +1070,20 @@ class _MissingTally:
 
     @property
     def photos_with_files(self) -> int:
-        return len(self.file_counts)
+        return len(self.file_counts.keys() | self.with_media)
 
     @property
     def would_lose_all(self) -> int:
-        return sum(
-            len(gone) == self.file_counts[pk] for pk, gone in self.missing.items()
-        )
+        losing = {
+            pk for pk, gone in self.missing.items() if len(gone) == self.file_counts[pk]
+        }
+        return len(losing | self.doomed.keys())
 
     def _checked(self, file: File) -> bool:
-        return not any(is_valid_path(file.path, root) for root in self.unavailable)
+        return self._checked_path(file.path)
+
+    def _checked_path(self, path: str) -> bool:
+        return not any(is_valid_path(path, root) for root in self.unavailable)
 
     def check(self, photo: Photo) -> None:
         files = list(photo.files.all())
@@ -1109,7 +1114,10 @@ class _MissingTally:
 
     def leave_out_unmounted(self) -> None:
         self.watch.check(
-            path for gone in self.missing.values() for path in gone.values()
+            [
+                *(path for gone in self.missing.values() for path in gone.values()),
+                *(path for paths in self.doomed.values() for path in paths),
+            ]
         )
         for pk in list(self.missing):
             kept = {
@@ -1121,6 +1129,12 @@ class _MissingTally:
                 self.missing[pk] = kept
             else:
                 del self.missing[pk]
+        for pk, paths in list(self.doomed.items()):
+            if not all(
+                self._checked_path(path) and self.watch.holder(path) is None
+                for path in paths
+            ):
+                del self.doomed[pk]
 
     def delete_doomed(self, user: User, job_id: UUID) -> int | None:
         photo_ids = list(self.doomed)
@@ -1144,7 +1158,7 @@ class _MissingTally:
 
 def scan_missing_photos(user: User, job_id: UUID) -> None:
     """
-    Flag the photos whose files no longer exist on disk.
+    Delete photos whose media files no longer exist, and clean their thumbnails.
 
     Every photo is checked before anything changes: when the scan directory
     looks unmounted, or too much of the library would lose all its files
@@ -1180,6 +1194,7 @@ def scan_missing_photos(user: User, job_id: UUID) -> None:
         existing_photos = (
             Photo.objects.owned_by(user)
             .order_by("image_hash")
+            .select_related("main_file")
             .prefetch_related("files")
         )
         paginator = Paginator(existing_photos, 5000)

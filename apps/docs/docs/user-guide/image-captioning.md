@@ -45,6 +45,22 @@ File** writes XMP, and **Off** keeps the caption in LibrePhotos only. See the
 [integration reference](../installation/environment-variables.md#dev-upstream-integration-not-released-upstream)
 for configuration and retry behavior.
 
+## dev-upstream fork behavior (not released upstream)
+
+This fork calls the `inference` container directly for both automatic scan
+generation and the manual caption action. LibrePhotos manages the background
+queue, retries and cancellation; Generated captions and Things are saved
+in LibrePhotos only, with no changes to media files or XMP sidecars. Saving a
+caption in the lightbox also updates only the database.
+
+To write a caption into file metadata, explicitly call
+`PATCH /api/photos/<photo_id>/metadata/` with `{"caption": "caption"}`. It follows
+the photo owner's metadata write preference. In **Media File** mode, this writes
+`EXIF:ImageDescription` for photos or `Keys:Description` for videos; **Sidecar
+File** writes XMP, and **Off** keeps the caption in LibrePhotos only. See the
+[integration reference](../installation/environment-variables.md#dev-upstream-integration-not-released-upstream)
+for configuration and retry behavior.
+
 ## Which model writes the captions?
 
 In this fork, the inference server's `VLM_MODEL_NAME` controls the

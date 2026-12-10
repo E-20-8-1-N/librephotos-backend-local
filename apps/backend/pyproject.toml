@@ -135,6 +135,7 @@ indent-style = "space"
 line-ending = "lf"
 
 [tool.mypy]
+mypy_path = "stubs"
 # Run through scripts/typecheck.py, which compares the result with
 # mypy-baseline.txt. See docs/development/contribution/backend.
 python_version = "3.14"          # = the Python CI installs packages for: their stubs (numpy) use newer syntax

@@ -15,6 +15,24 @@ everystate -config <X>.cfg <Spec>.tla
 
 Last confirmed against the code of the PR that added this folder (the fix of the findings below, on top of 002f132c5).
 
+## PamConfiguration
+
+Last confirmed against the implementation based on `63706ce7a`.
+
+Promise: authentication reads a completely prepared private PAM generation, uses its own native PAM handle, and cannot gain another request's authentication result or a replacement generation's policy.
+
+| Action | Implementation |
+| --- | --- |
+| `Stage`, `Complete` | `api/accounts/pam_config.py:prepare_pam_config` copies and translates the host rules into a private generation |
+| `Publish` | Atomically replace the `current` symlink only after every file is written |
+| `Crash` | A failed preparation never publishes its incomplete directory; the Docker entrypoint refuses to start |
+| `Begin` | `api/accounts/pam.py:PAMBackend.__init__` creates a separate client and `configured_pam` resolves one generation |
+| `Check` | Native PAM checks authentication and account rules through `pam_start_confdir` |
+
+The bounds are two generations and two requests, with either accepting or rejecting abstract policies. Preparation can fail and be retried; complete generations remain available to pinned readers. The main configuration passes. Early publication violates `PublishedReady`; sharing a client or following an unpinned generation violates `NoCrossRequestGrant`.
+
+The model does not verify PAM's C implementation, the translation grammar, Unix file permissions, or provisioning a Django user after PAM succeeds. Tests cover translation, real native PAM accept/deny rules, missing includes, request isolation and file permissions. Host policy changes while files are being copied are not modeled; the image prepares its configuration before starting workers, and refreshes it on container restart.
+
 ## TokenRevocation
 
 Promise: once the owner changed the account's password, the other party never refreshes a session again: not

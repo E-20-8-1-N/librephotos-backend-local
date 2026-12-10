@@ -10,6 +10,7 @@ from api.models import User
 from api.models.face import Face
 from api.models.person import Person, PersonQuerySet, get_or_create_person
 from api.models.photo import Photo
+from api.models.user import User
 from api.photos.row_locks import lock_photos
 
 MAX_LOCK_TRIES = 3

@@ -57,6 +57,7 @@ from librephotos.app_texts import Text
 if TYPE_CHECKING:
     # Only for annotations: the GUI and the server modules are imported lazily
     # inside the functions that use them.
+    import pillow_heif
     import uvicorn
     from PIL import Image
     import pillow_heif
@@ -64,6 +65,8 @@ if TYPE_CHECKING:
 
     from api.runtime.ports import PortOwner
     from librephotos.autostart import Autostart
+
+    pillow_heif.register_heif_opener()
 
     from librephotos.macos_app import MainThread
     from librephotos.tray import MenuBar, Tray

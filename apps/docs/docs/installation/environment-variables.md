@@ -171,6 +171,179 @@ database and other environment values still come from your `.env`.
 
 ### PostgreSQL v18+ Volume Mount Change
 
+### dev-upstream integration (not released upstream)
+
+This fork assigns active accounts without a scan directory to
+`USER_HOME_DIRECTORY_PREFIX/<username>` and scans an existing home after the
+account is committed. Home scans process thumbnails immediately, then queue
+captions, Things, locations, search embeddings and faces through the current job
+pipeline. The hidden `.cetapod` folder is included. Missing-photo cleanup
+keeps upstream's mount and mass-removal checks and thumbnail cleanup receivers.
+Repeated or concurrent scans and uploads reuse the same photo for an indexed
+path or content hash. Missing-file scans delete photos with no surviving media
+variant, even if an XMP sidecar remains, in batches of 500. They report
+`deleted_photos` in the job result and remove unreferenced WebP and MP4 thumbnails
+after the database transaction commits. A surviving media variant or exact copy
+keeps the photo and its thumbnails.
+
+On Linux, PAM authenticates system accounts before Django's password and SSO
+backends. New PAM accounts are active staff/superusers, matching dev-upstream.
+The host PAM configuration and account files must be available inside the
+container. Access tokens last 60 minutes. New users default **Synchronize metadata
+to disk** to **Media File**; existing preferences are preserved.
+
+<Since version="1.8.0" /> Both Docker backend images install the `linux-pam` runtime needed by PAM authentication. If login fails with `OSError: libpam.so.0: cannot open shared object file`, rebuild the backend or unified image and recreate the container. The missing library prevents Django from loading its authentication backends, so it also blocks login with a LibrePhotos password, not just system accounts. No account or password reset is needed.
+
+With **Media File**, explicit single-photo metadata PATCH caption edits are
+written into the original photo's `EXIF:ImageDescription` or the original video's
+`Keys:Description`. **Sidecar File** writes the XMP sidecar instead. Clearing a
+caption removes that description from the selected target.
+
+`PATCH /api/photos/<photo_id>/metadata/` with `{"caption": "caption"}` persists
+the caption directly after the database edit commits. It uses
+`EXIF:ImageDescription` for a photo and `Keys:Description` for a video in
+**Media File** mode, without waiting for a background worker. Repeating the same
+PATCH retries the file write without adding another edit-history entry. A file
+write failure is reported as `metadata_write_failed`; the saved database value
+can be retried. **Sidecar File** and **Off** follow the owner's preference.
+Other caption edits, including lightbox, bulk and revert actions, update the
+database only. Only this PATCH with a `caption` field writes a caption to disk.
+
+The integration routes `POST /api/backendscanphotos/` and
+`POST /api/backenddeletemissingphotos/` accept `{"path": "/data/pool/home/alice/photo.jpg"}`.
+They retain the fork's anonymous integration access, derive the account from the
+home path, check its configured scan directory, and return `status`, `job_id`,
+`username` and `path`. A scan also returns `scan_directory`. Their deprecated GET
+forms accept the same JSON body. `/api/scanuploadedphotos/` starts an incremental
+scan; `/api/fullscanphotos/` remains a full rescan.
+
+When the filesystem integration reports a removed file or folder, it calls
+`POST /api/backenddeletemissingphotos/` with the removed `path`. The path need
+not exist. Cleanup runs in that request, with a completed job record, rather
+than waiting behind captioning or other background work. It removes the
+affected photo and its related database rows, orphaned file/copy records, face
+crops, thumbnails and cached video conversions. Embedded motion previews are
+derived files and do not keep a deleted original alive.
+
+Only the notified path and its descendants in the resolved user's library are
+checked. A surviving original media variant or exact copy keeps the photo; a
+surviving variant becomes the main file if necessary. Repeated notifications
+are safe. Full-library scans still apply their missing-mount checks.
+
+Every **Scan Photos** job automatically queues a combined caption-and-Things job
+after thumbnails and metadata have finished. One request per photo produces
+both outputs. Missing captions and missing Things are picked up again on a
+later scan; completed outputs are reused.
+
+`POST /api/photosedit/generateim2txt/`, with `{"image_hash": "<photo hash>"}`,
+uses the same inference server and explicitly regenerates both
+outputs. Neither path needs a local **Captioning Model** download or selection.
+The legacy model setting, including `None`, does not gate these requests. The
+image-captioning and scene-classification feature switches control the two
+outputs independently.
+
+_Not released upstream:_ the backend now calls the `inference` container's
+OpenAI-compatible `/v1/chat/completions` endpoint directly. It sends a JPEG of
+the rendered thumbnail, resized to at most 1024 pixels on either side, as an
+inline image. Inference does not need access to the photo library or thumbnail
+volumes. The configured model must support images and JSON-schema responses;
+the default is `Qwen3.5-9B-GGUF`, matching the previous helper's model. One
+structured response provides `caption`, `objects` and `texts`. Objects and
+visible text become Things, stored in `im2txt_tag`, indexed for search and added
+to Things albums. OpenCLIP remains available for semantic search.
+
+The streaming client accepts `delta` and `message` content and skips empty
+keepalives and non-content events such as loading progress, usage and timings,
+including events where `choices` is absent or null. It never uses model
+reasoning as a caption. Explicit upstream errors, including SSE `error` events,
+still fail generation and retain the upstream reason in the backend error log.
+Error bodies with a 429 or 5xx code receive the same bounded retries as HTTP
+errors. A stream with only metadata, no caption content or malformed caption
+JSON is not saved.
+
+Django-Q manages the automatic per-photo tasks, job progress and queued-job
+cancellation in LibrePhotos. The manual action still waits for its result in
+the request. A backend-managed file lock permits one caption inference request
+at a time across web and background workers and is released if a worker exits.
+After acquiring it, automatic tasks recheck the saved outputs so overlapping
+jobs reuse completed work. Cancelled tasks skip inference; if cancellation
+happens during inference, its result is discarded. Cancelling does not unload
+the model or guarantee that the inference server stops its current computation.
+There is no separate caption queue or SQLite caption cache. Timeouts, connection
+failures, interrupted streams, HTTP 429 and server errors get bounded retries
+with exponential backoff; other client errors and malformed responses do not.
+Turning off the caption or Thing feature suppresses that output independently.
+
+When updating an existing deployment, replace the `captionGenerator*` values
+with the `captionInference*` settings below and rebuild/restart the backend.
+Move any custom `VLM_MODEL_NAME` and `CAPTION_MODEL_TEMPERATURE` from the old
+helper to `vlmModelName` and `captionModelTemperature`. If its
+`LLAMA_SWAP_HOST` or `LLAMA_SWAP_PORT` was customized, use the corresponding URL
+in `inferenceUrl`. Existing captions and Things
+remain in LibrePhotos. Run `inference` separately and put the backend on the
+same Docker network, or configure a URL it can reach. LibrePhotos no longer
+starts Docker containers and needs no Docker socket access for captioning.
+
+Both automatic and manual generation save their captions and Things in the
+LibrePhotos database only, regardless of **Synchronize metadata to disk**.
+Generation never writes descriptions or keywords into the original media or
+an XMP sidecar. To save a generated caption into file metadata, explicitly send
+it as the `caption` field of `PATCH /api/photos/<photo_id>/metadata/`.
+
+| Variable | `.env` key | Default | Purpose |
+| --- | --- | --- | --- |
+| `USER_HOME_DIRECTORY_PREFIX` | `userHomeDirectoryPrefix` | `/data/pool/home/` | Account home root; an empty variable disables automatic home assignment/scanning. |
+| `SCAN_SKIP_EXTENSIONS` | `scanSkipExtensions` | `.pdf,.mkv,.avi,.wmv,.flv` | Initial scan exclusions, case-insensitive. Admins can change `scan_skip_extensions` through `/api/sitesettings/`; explicit file scans use the same exclusions. |
+| `Q_WORKERS` | `qWorkers` | `2` | Background workers; `WORKER_CONCURRENCY` takes precedence. |
+| `SIDECAR_HOST` | `sidecarHost` | `127.0.0.1` | Host the shared sidecar client calls; use `backend` only if the services bind a reachable address through `SERVICE_HOST`. |
+| `FACE_IDLE_TIMEOUT_SECONDS` | `faceIdleTimeoutSeconds` | `60` | Idle time before the watchdog unloads the face model. |
+| `CLIP_IDLE_TIMEOUT_SECONDS` | `clipIdleTimeoutSeconds` | `45` | Idle time before the watchdog unloads the OpenCLIP model. |
+| `INFERENCE_HOST` | `inferenceHost` | `inference` | Inference server host; only builds the default `INFERENCE_URL` when that is unset. |
+| `INFERENCE_PORT` | `inferencePort` | `8081` | Inference server port; only builds the default `INFERENCE_URL` when that is unset. |
+| `INFERENCE_URL` | `inferenceUrl` | `http://inference:8081/v1/chat/completions` | Full OpenAI-compatible chat-completions URL reachable by the backend. |
+| `VLM_MODEL_NAME` | `vlmModelName` | `Qwen3.5-9B-GGUF` | Vision-language model name configured on inference. |
+| `CAPTION_MODEL_TEMPERATURE` | `captionModelTemperature` | `0` | Sampling temperature. |
+| `CAPTION_MODEL_MAX_TOKENS` | `captionModelMaxTokens` | `1024` | Maximum generated tokens per request, at least 1. |
+| `CAPTION_MODEL_TIMEOUT_SEC` | `captionModelTimeoutSec` | `900` | Generation/read timeout per attempt and maximum wait for the inference slot, in seconds, at least 1. Connection timeout is 5 seconds. |
+| `CAPTION_MODEL_RETRIES` | `captionModelRetries` | `5` | Retries after transient failures, at least 0. |
+| `CAPTION_MODEL_RETRY_BACKOFF` | `captionModelRetryBackoff` | `2.0` | Initial retry delay in seconds, at least 0.1, doubled for each retry. |
+| `OMP_NUM_THREADS` | _(none)_ | `1` in Docker | OpenMP thread limit inherited by helper services. |
+| `MKL_NUM_THREADS` | _(none)_ | `1` in Docker | MKL thread limit inherited by helper services. |
+| `TORCH_NUM_THREADS` | _(none)_ | `1` in Docker | PyTorch thread limit inherited by helper services. |
+| `ORT_NUM_THREADS` | _(none)_ | `1` in Docker | ONNX Runtime thread limit inherited by helper services. |
+| `NUMEXPR_MAX_THREADS` | _(none)_ | `1` in Docker | NumExpr thread limit inherited by helper services. |
+| `DISABLE_CUDA_CACHE` | _(none)_ | `0` | `1` sets `PYTORCH_NO_CUDA_MEMORY_CACHING=1` for every process in the container. |
+
+Photon is available as `photon` for the map provider. Reverse-geocode search
+labels include additional places omitted from the provider's address.
+The scan also normalizes numeric EXIF text and language maps, imports video
+captions from `Keys:Description`, and writes edited video captions to that atom.
+Upstream's orientation, user-edit precedence and write-back status remain the
+source of truth when applying this metadata.
+
+For the fork's local deployment, run from `deploy/compose`:
+
+```shell
+httpPort=3010 docker compose -f docker-compose.unified.yml -f docker-compose.cetapod.yml up --build -d
+```
+
+This builds the current unified Dockerfile, serves port 3010, mounts `/mnt` at
+`/data` and host account configuration read-only, and uses PostgreSQL 18. The
+database and other environment values still come from your `.env`.
+
+### TrueNAS SCALE PAM compatibility
+<Since version="1.8.0" />
+
+The Docker images automatically prepare PAM rules inside the container before starting LibrePhotos. With the existing read-only `/etc:/etc:ro` mount, no host-side generation command, extra PAM configuration mount, environment variable or privileged container is needed. Rebuild the image and recreate the app to install this support.
+
+TrueNAS uses Debian's `@include` syntax, which the image's Linux PAM library does not understand. Startup translates those directives into native includes in a private directory under `/run/librephotos-pam`, retaining authentication and account rules, control flags and module arguments. Absolute includes within `/etc/pam.d` are redirected to the same private generation. The application keeps the `login` service and uses PAM's `pam_start_confdir` API to read the generated rules. It never writes to the host's `/etc`, copies password hashes or substitutes permissive authentication rules. A preparation failure stops startup instead of serving with partially generated rules.
+
+Each authentication request has its own PAM client and pins a complete generation. Restart the container after changing TrueNAS PAM rules to regenerate the copy. Password and account records still come from the mounted host files, not from a generated password database. Native installations that do not run the Docker entrypoint keep using the system PAM configuration.
+
+This is a high-trust custom integration: the container can read host account information. It does not supply missing TrueNAS-specific PAM modules or integrate with TrueNAS session tracking and 2FA. Existing account restrictions can still reject login. Do not weaken host account permissions or enable privileged mode to bypass a rejection.
+
+### PostgreSQL v18+ Volume Mount Change
+
 The bundled Compose files run `pgautoupgrade/pgautoupgrade:18-alpine`, PostgreSQL 18. Releases up to 1.3.0 used the `latest` tag, which moves to a new PostgreSQL major as soon as one comes out, so any `docker compose pull` could upgrade your database. The major is now pinned, and moving to the next one is a LibrePhotos release with its own upgrade note. Back up the database directory (`${data}/db`, or `${data}/dbcursor` with `docker-compose.unified.yml`) before such an upgrade.
 
 :::warning Breaking Change

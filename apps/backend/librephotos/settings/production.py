@@ -859,7 +859,8 @@ MIDDLEWARE = [
 ]
 
 AUTHENTICATION_BACKENDS = [
-    "django_pam.auth.backends.PAMBackend",
+    "api.accounts.pam.PAMBackend",
+    # "django_pam.auth.backends.PAMBackend",
     "django.contrib.auth.backends.ModelBackend",
     "api.accounts.sign_in_backend.AnyCaseUsernameBackend",
 ]

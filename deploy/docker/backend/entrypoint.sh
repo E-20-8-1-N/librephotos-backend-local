@@ -49,8 +49,6 @@ if [[ "${DISABLE_CUDA_CACHE:-0}" = "1" ]]; then
   export PYTORCH_NO_CUDA_MEMORY_CACHING=1
 fi
 
-set -e
-
 echo "LibrePhotos starting..."
 
 # An NVIDIA GPU passed to the container: show it and default to the first one.
@@ -75,6 +73,11 @@ logs_dir="${BASE_LOGS%/}"
 # the path when it cannot be created.
 if ! mkdir -p "$logs_dir"; then
     echo "Could not create $logs_dir - set BASE_LOGS to a writable directory" >&2
+    exit 1
+fi
+
+if ! python -m librephotos.pam_setup; then
+    echo "PAM configuration could not be prepared; not starting LibrePhotos" >&2
     exit 1
 fi
 
