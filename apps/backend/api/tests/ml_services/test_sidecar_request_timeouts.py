@@ -127,13 +127,20 @@ class ServicesHealthCheckTimeoutTest(SimpleTestCase):
 
 
 class CaptionTimeoutTest(SimpleTestCase):
-    @patch("api.runtime.sidecars.http.post")
+    @patch("api.classification.caption_generator.requests.post")
     def test_generate_caption_passes_timeout(self, mock_post):
-        mock_post.return_value = _ok_response({"caption": "x"})
+        mock_post.return_value.__enter__.return_value = _ok_response()
 
-        from api.classification.captioning import generate_caption
+        from api.classification.caption_generator import generate
 
-        generate_caption("/tmp/photo.jpg")
+        with (
+            patch("api.classification.caption_generator._payload", return_value={}),
+            patch(
+                "api.classification.caption_generator._read_reply",
+                return_value=("x", ""),
+            ),
+        ):
+            generate("/tmp/photo.jpg")
 
         _assert_finite_timeout(mock_post.call_args)
 

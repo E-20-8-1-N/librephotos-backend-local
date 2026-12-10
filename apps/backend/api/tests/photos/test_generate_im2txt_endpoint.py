@@ -1,9 +1,14 @@
-"""Manual generation uses the external container without a local model download."""
+"""Manual generation calls inference without a local model download."""
 
+import json
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
+import requests
 from constance.test import override_config
 from django.test import TestCase, override_settings
+from PIL import Image
 from rest_framework.test import APIClient
 
 from api.models import PhotoCaption
@@ -61,10 +66,62 @@ class PhotoCaptionsTest(TestCase):
         caption.refresh_from_db()
         self.assertEqual("New", caption.captions_json["im2txt"])
 
+    def test_stream_metadata_does_not_fail_the_manual_caption_action(self) -> None:
+        completion = {
+            "choices": [
+                {
+                    "delta": {
+                        "content": json.dumps(
+                            {
+                                "caption": "A cat on a sofa",
+                                "objects": ["cat", "sofa"],
+                                "texts": [],
+                            }
+                        )
+                    }
+                }
+            ]
+        }
+        inference = requests.Response()
+        inference.status_code = 200
+        inference.headers["Content-Type"] = "text/event-stream"
+        inference._content = (
+            'event: status\ndata: {"status":"loading"}\n\n'
+            + "data: "
+            + json.dumps(completion)
+            + "\n\n"
+            + 'data: {"usage":{"completion_tokens":20}}\n\ndata: [DONE]\n\n'
+        ).encode("utf-8")
+        inference._content_consumed = True
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "photo.webp"
+            with Image.new("RGB", (20, 10)) as image:
+                image.save(image_path)
+            with (
+                patch.object(
+                    PhotoCaption, "resolve_thumbnail_path", return_value=str(image_path)
+                ),
+                patch(
+                    "api.classification.caption_generator.requests.post",
+                    return_value=inference,
+                ) as post,
+            ):
+                response = self.client.post(
+                    "/api/photosedit/generateim2txt/",
+                    {"image_hash": self.photo.image_hash},
+                    format="json",
+                )
+        self.assertEqual(200, response.status_code)
+        self.assertTrue(response.data["status"])
+        post.assert_called_once()
+        captions = PhotoCaption.objects.get(photo=self.photo).captions_json
+        self.assertEqual("A cat on a sofa", captions["im2txt"])
+        self.assertEqual("cat, sofa", captions["im2txt_tag"])
+
     def test_generator_failure_is_reported(self) -> None:
         with patch(
             "api.classification.caption_generator.generate",
-            side_effect=RuntimeError("container unavailable"),
+            side_effect=RuntimeError("inference unavailable"),
         ):
             response = self.client.post(
                 "/api/photosedit/generateim2txt/",
@@ -75,7 +132,7 @@ class PhotoCaptionsTest(TestCase):
         self.assertEqual("caption_failed", api_error(response)["code"])
 
     @override_settings(FEATURE_IMAGE_CAPTIONING=False)
-    def test_disabled_feature_does_not_call_the_container(self) -> None:
+    def test_disabled_feature_does_not_call_inference(self) -> None:
         with patch("api.classification.caption_generator.generate") as generate:
             response = self.client.post(
                 "/api/photosedit/generateim2txt/",

@@ -1,11 +1,14 @@
-"""Generate captions and Things with the external caption-generator container."""
+"""Generate captions and Things through the inference server."""
 
 import logging
-import os
+import time
+from uuid import UUID
 
 from django.db import transaction
 
 from api.classification import caption_generator
+from api.jobs.queue import caption_inference_slot
+from api.models.long_running_job import JobCancelledError, LongRunningJob
 from api.models.photo_caption import PhotoCaption
 from api.runtime.features import feature_enabled
 
@@ -31,7 +34,7 @@ def caption_photo(caption: PhotoCaption) -> str:
 def generate_photo_caption(caption: PhotoCaption, commit: bool = True) -> bool:
     """The manual caption action: regenerate caption and Things in the database.
 
-    Captioning Model is a legacy setting; the container owns its model and no
+    Captioning Model is a legacy setting; inference owns its model and no
     local model download is a prerequisite for this request.
     """
     if not feature_enabled("IMAGE_CAPTIONING"):
@@ -46,7 +49,11 @@ def generate_photo_caption(caption: PhotoCaption, commit: bool = True) -> bool:
 
 
 def generate_external_caption(
-    caption: PhotoCaption, commit: bool = True, *, force: bool = True
+    caption: PhotoCaption,
+    commit: bool = True,
+    *,
+    force: bool = True,
+    job_id: UUID | str | None = None,
 ) -> bool:
     """Store both outputs without writing to media files or sidecars.
 
@@ -58,34 +65,58 @@ def generate_external_caption(
     tags_on = feature_enabled("SCENE_CLASSIFICATION")
     if not caption_on and not tags_on:
         return False
-    existing = caption.captions_json or {}
-    infer = (
-        force
-        or (caption_on and not existing.get("im2txt"))
-        or (tags_on and existing.get("im2txt_tag") is None)
-    )
-    if not infer:
-        return True
 
-    image_path = caption.resolve_thumbnail_path()
-    if image_path is None:
-        return False
-    text, tags = caption_generator.generate(
-        image_path, os.path.splitext(image_path)[1].lower()
-    )
-    text = text.replace("<start>", "").replace("<end>", "").strip()
-    if caption_on and not text:
-        raise RuntimeError("Caption generator returned no caption")
+    last_checked: float | None = None
 
-    if not commit:
-        _apply_reply(caption, (text, tags), (caption_on, tags_on))
-        return True
+    def check_cancelled(*, force: bool = False) -> None:
+        nonlocal last_checked
+        if job_id is None:
+            return
+        now = time.monotonic()
+        if (
+            not force
+            and last_checked is not None
+            and (now - last_checked < LongRunningJob.CANCEL_CHECK_SECONDS)
+        ):
+            return
+        last_checked = now
+        if LongRunningJob.objects.filter(job_id=str(job_id), cancelled=True).exists():
+            raise JobCancelledError(str(job_id))
 
-    with transaction.atomic():
-        current = PhotoCaption.objects.select_for_update().get(pk=caption.pk)
-        _apply_reply(current, (text, tags), (caption_on, tags_on))
-        current.save(update_fields=["captions_json", "updated_at"])
-        caption.captions_json = current.captions_json
+    with caption_inference_slot(check_cancelled):
+        if commit and not caption._state.adding:
+            # Another queued task may have completed this photo while we waited.
+            caption.refresh_from_db(fields=["captions_json"])
+        existing = caption.captions_json or {}
+        infer = (
+            force
+            or (caption_on and not existing.get("im2txt"))
+            or (tags_on and existing.get("im2txt_tag") is None)
+        )
+        if not infer:
+            return True
+
+        image_path = caption.resolve_thumbnail_path()
+        if image_path is None:
+            return False
+        text, tags = caption_generator.generate(
+            image_path, check_cancelled=check_cancelled
+        )
+        check_cancelled(force=True)
+        text = text.replace("<start>", "").replace("<end>", "").strip()
+        if caption_on and not text:
+            raise RuntimeError("Inference returned no caption")
+
+        if not commit:
+            _apply_reply(caption, (text, tags), (caption_on, tags_on))
+            return True
+
+        with transaction.atomic():
+            current = PhotoCaption.objects.select_for_update().get(pk=caption.pk)
+            check_cancelled(force=True)
+            _apply_reply(current, (text, tags), (caption_on, tags_on))
+            current.save(update_fields=["captions_json", "updated_at"])
+            caption.captions_json = current.captions_json
     return True
 
 

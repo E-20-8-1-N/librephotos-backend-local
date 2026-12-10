@@ -1,86 +1,15 @@
 """External captions adapt to the upstream model, indexing and feature gates."""
 
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-import requests
 from constance.test import override_config
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import TestCase, override_settings
 
 from api.classification import caption_generator
 from api.classification.captioning import generate_external_caption
 from api.models import PhotoCaption
 from api.models.album_thing import AlbumThing
 from api.tests.utils import create_test_photo, create_test_user
-
-
-class CaptionGeneratorClientTest(SimpleTestCase):
-    def test_embedded_sections_and_separate_field_fallback(self) -> None:
-        self.assertEqual(
-            ("A cat", "cat, sofa, Hello"),
-            caption_generator.parse_reply(
-                {"caption": "A cat\nobjects: cat, sofa\ntexts: Hello"}
-            ),
-        )
-        self.assertEqual(
-            ("A cat", "cat, Hello"),
-            caption_generator.parse_reply(
-                {"caption": "A cat\ntexts: Hello", "objects": "cat"}
-            ),
-        )
-
-    @override_settings(CAPTION_GENERATOR_RETRIES=1, CAPTION_GENERATOR_RETRY_BACKOFF=0.1)
-    def test_gateway_timeout_retries_then_returns_caption_and_tags(self) -> None:
-        failed = requests.Response()
-        failed.status_code = 504
-        answer = Mock(spec=requests.Response)
-        answer.json.return_value = {"caption": "A cat", "objects": "cat"}
-        with (
-            patch.object(caption_generator, "ensure_ready", return_value=True),
-            patch.object(
-                caption_generator.requests, "post", side_effect=[failed, answer]
-            ) as post,
-            patch.object(caption_generator.time, "sleep") as sleep,
-        ):
-            self.assertEqual(
-                ("A cat", "cat"), caption_generator.generate("/photo.webp", ".webp")
-            )
-        self.assertEqual(2, post.call_count)
-        self.assertEqual(
-            {"file_path": "/photo.webp", "file_ext": ".webp"},
-            post.call_args.kwargs["json"],
-        )
-        sleep.assert_called_once_with(0.1)
-
-    @override_settings(CAPTION_GENERATOR_RETRIES=0)
-    def test_exhausted_retry_does_not_sleep_or_return_empty_data(self) -> None:
-        with (
-            patch.object(caption_generator, "ensure_ready", return_value=True),
-            patch.object(
-                caption_generator.requests, "post", side_effect=requests.Timeout
-            ),
-            patch.object(caption_generator.time, "sleep") as sleep,
-            self.assertRaises(requests.Timeout),
-        ):
-            caption_generator.generate("/photo.webp", ".webp")
-        sleep.assert_not_called()
-
-    def test_healthy_service_does_not_require_docker(self) -> None:
-        with (
-            patch.object(caption_generator, "_healthy", return_value=True),
-            patch("docker.from_env") as docker,
-        ):
-            self.assertTrue(caption_generator.ensure_ready())
-        docker.assert_not_called()
-
-    def test_starts_existing_container_and_waits_for_health(self) -> None:
-        with (
-            patch.object(caption_generator, "_healthy", side_effect=[False, True]),
-            patch("docker.from_env") as docker,
-        ):
-            container = docker.return_value.containers.get.return_value
-            container.status = "exited"
-            self.assertTrue(caption_generator.ensure_ready())
-        container.start.assert_called_once()
 
 
 class ExternalCaptionIntegrationTest(TestCase):
