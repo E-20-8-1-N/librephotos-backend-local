@@ -60,15 +60,10 @@ from api.photos.paths import folder_path_q
 from api.photos.right_drive import on_wrong_drive
 from api.runtime import sidecars
 from api.runtime.features import feature_enabled
-from api.runtime.ml_models import (
-    SEARCH_MODEL_MISSING,
-    captioning_model_exists,
-    ocr_model_exists,
-    search_model_exists,
-)
+from api.runtime.ml_models import ocr_model_exists
 from api.runtime.planner_stats import refresh_planner_stats
 from api.search import semantic
-from api.search.semantic import OPENCLIP, TAG_THING_TYPE
+from api.search.semantic import TAG_THING_TYPE
 from api.thumbnails import render
 from api.thumbnails.unreadable import undecodable
 from api.video import color, transcode_cache
@@ -326,28 +321,27 @@ def needs_thumbnails() -> Q:
 
 
 def needs_things() -> Q:
-    """Photos that carry no OpenCLIP tags: what an incremental Things run reads.
+    """Photos that carry no generated Things: what an incremental Things run reads.
 
     Over one-to-one relations only, so the library processing status can
     count it in one aggregate with the other stages (#2741).
     """
-    key = "im2txt_tag" if captioning.uses_caption_generator() else OPENCLIP
     return (
         Q(caption_instance__isnull=True)
         | Q(caption_instance__captions_json__isnull=True)
-        | Q(**{f"caption_instance__captions_json__{key}__isnull": True})
+        | Q(caption_instance__captions_json__im2txt_tag__isnull=True)
     )
 
 
 def _untagged_photos(user: User) -> QuerySet[Photo]:
-    """Photos of ``user`` that carry no OpenCLIP tags."""
+    """Photos of ``user`` that carry no caption-generator Things."""
     return Photo.objects.owned_by(user).filter(needs_things())
 
 
 def photos_to_tag(user: User, full_scan: bool) -> QuerySet[Photo]:
     """The photos of ``user`` the Things job covers (#2765).
 
-    Without ``full_scan`` the photos without OpenCLIP tags; with it every
+    Without ``full_scan`` the photos without generated Things; with it every
     photo with a big thumbnail (the tagger reads it), tagged or not.
     """
     if not full_scan:
@@ -357,13 +351,13 @@ def photos_to_tag(user: User, full_scan: bool) -> QuerySet[Photo]:
 
 def generate_tags(user: User, job_id: UUID, full_scan: bool = False) -> None:
     """
-    Detect the things in the photos of ``user`` with OpenCLIP.
+    Detect the things in the photos of ``user`` with the external container.
 
     The photos are selected by need, not by when they were added: a photo a
     cancelled or failed run did not reach is picked up by the next one
     (#2212), like the search embeddings job does. ``full_scan`` (Detect
-    things again, #2765) tags every photo again, for a changed tag list or
-    confidence; a cancelled full run is not resumed by the next plain one.
+    things again, #2765) tags every photo again; a cancelled full run is not
+    resumed by the next plain one.
 
     Args:
         user: The user whose photos to process
@@ -376,10 +370,6 @@ def generate_tags(user: User, job_id: UUID, full_scan: bool = False) -> None:
 
     try:
         photos = photos_to_tag(user, full_scan)
-        if not search_model_exists() and photos.exists():
-            lrj.fail(error=SEARCH_MODEL_MISSING)
-            return
-
         photo_ids = _begin_photo_scan(lrj, photos)
         if not photo_ids:
             return
@@ -404,7 +394,7 @@ def generate_tag_job(photo_id: UUID | Photo, job_id: str, force: bool = False) -
     Args:
         photo_id: Primary key of the photo to process
         job_id: Job ID for tracking progress
-        force: Replace the photo's OpenCLIP tags if it has them
+        force: Replace the photo's generated Things if it has them
     """
     photo = _photo_for_task(photo_id, job_id)
     if photo is None:
@@ -471,11 +461,6 @@ def generate_captions(user: User, job_id: UUID, full_scan: bool = False) -> None
             lrj.update_progress(current=0, target=0)
             lrj.complete()
             return
-        if not captioning_model_exists():
-            # The download chained in front of this job failed; every photo
-            # would fail the same way.
-            lrj.fail(error="The captioning model is not downloaded.")
-            return
 
         photo_ids = _begin_photo_scan(lrj, photos_to_caption(user, full_scan))
         if not photo_ids:
@@ -519,17 +504,27 @@ OCR_MIN_CONFIDENCE = 0.6
 
 
 def generate_im2txt_captions(user: User, job_id: UUID) -> None:
-    """Queue missing captions, including photos a previous run could not reach."""
+    """Queue missing captions/Things for database-only generation."""
     lrj = LongRunningJob.claim(user, LongRunningJob.JOB_GENERATE_IM2TXT, job_id)
     if lrj is None:
         return
     try:
-        photos = Photo.objects.owned_by(user).filter(
-            Q(caption_instance__isnull=True)
-            | Q(caption_instance__captions_json__isnull=True)
-            | Q(caption_instance__captions_json__im2txt__isnull=True)
-            | Q(caption_instance__captions_json__im2txt="")
+        if not feature_enabled("IMAGE_CAPTIONING") and not feature_enabled(
+            "SCENE_CLASSIFICATION"
+        ):
+            lrj.update_progress(current=0, target=0)
+            lrj.complete()
+            return
+        needs = Q(caption_instance__isnull=True) | Q(
+            caption_instance__captions_json__isnull=True
         )
+        if feature_enabled("IMAGE_CAPTIONING"):
+            needs |= Q(caption_instance__captions_json__im2txt__isnull=True) | Q(
+                caption_instance__captions_json__im2txt=""
+            )
+        if feature_enabled("SCENE_CLASSIFICATION"):
+            needs |= Q(caption_instance__captions_json__im2txt_tag__isnull=True)
+        photos = Photo.objects.owned_by(user).filter(needs)
         photo_ids = _begin_photo_scan(lrj, photos)
         if photo_ids:
             _queue_per_photo_tasks(
@@ -550,10 +545,11 @@ def generate_im2txt_job(photo_id: UUID, job_id: UUID | str) -> None:
     error = None
     try:
         caption, _ = PhotoCaption.objects.get_or_create(photo=photo)
-        # A tags task may already have generated the caption with the same call.
-        if not (caption.captions_json or {}).get("im2txt"):
-            if not captioning.generate_photo_caption(caption):
-                raise RuntimeError("No caption was generated")
+        if feature_enabled("IMAGE_CAPTIONING") or feature_enabled(
+            "SCENE_CLASSIFICATION"
+        ):
+            if not captioning.generate_external_caption(caption, force=False):
+                raise RuntimeError("No caption or Things were generated")
     except Exception as failure:
         error = _record_photo_error(photo, failure)
     _count_photo(job_id, photo.pk, error is not None, error)

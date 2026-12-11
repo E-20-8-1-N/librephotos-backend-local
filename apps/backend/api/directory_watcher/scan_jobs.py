@@ -22,7 +22,6 @@ from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q
 
-from api.classification.captioning import uses_caption_generator
 from api.directory_watcher.file_grouping import (
     get_file_grouping_key,
     get_sidecar_grouping_keys,
@@ -41,7 +40,6 @@ from api.directory_watcher.processing_jobs import (
     add_geolocation,
     generate_im2txt_captions,
     generate_ocr,
-    generate_tags,
     ocr_has_work,
     probe_videos,
     queue_ocr_followup,
@@ -105,7 +103,6 @@ from api.photos.paths import (
 from api.runtime.features import feature_enabled
 from api.runtime.ml_models import missing_models_prerequisites
 from api.search.embedding_jobs import batch_calculate_clip_embedding
-from api.search.semantic import semantic_shares_tagger
 from api.thumbnails import render
 from api.video import color
 
@@ -869,9 +866,6 @@ def _queue_followup_jobs(
         enqueue_followup(user, LongRunningJob.JOB_PROBE_VIDEOS, probe_videos, user)
 
     downloads = missing_models_prerequisites(user)
-    tags = tag_steps(user)
-    if tags and not downloads:
-        enqueue_chain(user, tags, exclusive=False)
     if feature_enabled("REVERSE_GEOCODING"):
         enqueue_followup(
             user,
@@ -889,25 +883,27 @@ def _queue_followup_jobs(
     if downloads:
         enqueue_chain(
             user,
-            recognition_steps(user, tags, full_scan),
+            recognition_steps(user, [], full_scan),
             prerequisites=downloads,
             exclusive=False,
             continue_on_error=True,
         )
         return
-    enqueue_chain(user, _search_and_face_steps(user, tags, full_scan), exclusive=False)
+    enqueue_chain(user, _search_and_face_steps(user, [], full_scan), exclusive=False)
 
     if ocr_has_work(user):
         queue_ocr_followup(user)
 
 
 def tag_steps(user: User) -> list[JobStep]:
+    """Preparation generates Things and captions together, without OpenCLIP tags."""
     if not (
-        semantic_shares_tagger()
-        or (uses_caption_generator() and feature_enabled("SCENE_CLASSIFICATION"))
+        feature_enabled("SCENE_CLASSIFICATION") or feature_enabled("IMAGE_CAPTIONING")
     ):
         return []
-    return [JobStep(LongRunningJob.JOB_GENERATE_TAGS, generate_tags, (user,))]
+    return [
+        JobStep(LongRunningJob.JOB_GENERATE_IM2TXT, generate_im2txt_captions, (user,))
+    ]
 
 
 def _search_and_face_steps(
@@ -918,7 +914,7 @@ def _search_and_face_steps(
             LongRunningJob.JOB_CALCULATE_CLIP_EMBEDDINGS,
             batch_calculate_clip_embedding,
             (user,),
-            {"wait_for_tags": bool(tags)},
+            {"wait_for_tags": False},
         )
     ]
     if feature_enabled("FACE_DETECTION"):

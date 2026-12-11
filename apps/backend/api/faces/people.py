@@ -2,12 +2,14 @@ import uuid
 from collections.abc import Callable, Collection
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q, QuerySet
 
 from api.accounts.user_locks import lock_account
-from api.models import User
+from api.faces.labels import recreate_search_captions
 from api.models.face import Face
 from api.models.person import Person, PersonQuerySet, get_or_create_person
+from api.models.photo import Photo
+from api.models.user import User
 from api.photos.row_locks import lock_photos
 
 MAX_LOCK_TRIES = 3
@@ -86,3 +88,38 @@ def person_named(name: str, owner: User, kind: str) -> Person:
     with transaction.atomic():
         lock_account(owner)
         return get_or_create_person(name=name, owner=owner, kind=kind)
+
+
+def refresh_person_search(person: Person, user: User) -> None:
+    _refresh_search_captions(
+        Photo.objects.owned_by(user).filter(faces__person=person).distinct()
+    )
+
+
+def delete_person(person: Person, user: User) -> None:
+    """Delete a person and remove their face labels from photo search."""
+    with transaction.atomic():
+        # SET_NULL unlinks the faces on deletion, so remember the photos first.
+        photo_ids = list(
+            Photo.objects.owned_by(user)
+            .filter(faces__person=person)
+            .values_list("pk", flat=True)
+            .distinct()
+        )
+        delete_people(Person.objects.filter(pk=person.pk))
+        # Load faces after the delete so their cached people are up to date.
+        _refresh_search_captions(Photo.objects.owned_by(user).filter(pk__in=photo_ids))
+
+
+def _refresh_search_captions(photos: QuerySet[Photo]) -> None:
+    """Load every caption source in bulk before rebuilding the search rows."""
+    recreate_search_captions(
+        list(
+            photos.select_related(
+                "main_file", "metadata", "caption_instance"
+            ).prefetch_related(
+                "files",
+                Prefetch("faces", queryset=Face.objects.select_related("person")),
+            )
+        )
+    )
