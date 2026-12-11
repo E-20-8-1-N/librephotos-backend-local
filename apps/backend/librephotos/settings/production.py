@@ -645,7 +645,7 @@ CONSTANCE_CONFIG = {
     "CAPTIONING_MODEL": (
         "None",
         "Captioning model",
-        "None",
+        "captioning_model",
     ),
     "CAPTIONS_ASKED_FOR": (
         False,

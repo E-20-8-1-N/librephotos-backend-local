@@ -55,6 +55,7 @@ def start_home_scan(user: User) -> LongRunningJob:
                 },
             )
         ],
+        dispatch="thread",
         prerequisites=missing_models_prerequisites(user),
     )
     return job

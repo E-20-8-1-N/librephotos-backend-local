@@ -976,12 +976,6 @@ def _models_of_type_exist(model_type: str) -> bool:
     )
 
 
-def captioning_model_exists() -> bool:
-    if site_config.CAPTIONING_MODEL == "caption_generator":
-        return True
-    return _models_of_type_exist(MlTypes.CAPTIONING)
-
-
 SEARCH_MODEL_MISSING = "The search model is not downloaded."
 
 
@@ -1032,13 +1026,6 @@ def feature_model_ready(
     """
     model_type = FEATURE_MODEL_TYPES.get(feature)
     if model_type is None:
-        return None
-    if (
-        feature in ("IMAGE_CAPTIONING", "SCENE_CLASSIFICATION")
-        and captioning_model == "caption_generator"
-    ):
-        return None
-    if model_type == MlTypes.CAPTIONING and _is_model_not_selected(captioning_model):
         return None
     model_folder = _models_folder()
     return all(
@@ -1112,12 +1099,8 @@ def ocr_model_prerequisites(user: User) -> list[JobStep]:
 
 
 def captioning_model_prerequisites(user: User) -> list[JobStep]:
-    """The model download to chain in front of a caption job, when it is needed.
-
-    A fresh install, or captioning turned on again after #2218 skipped the
-    files, has no captioner on disk yet.
-    """
-    return [] if captioning_model_exists() else [_download_step(user)]
+    """The external container owns its model, so no local download is needed."""
+    return []
 
 
 def model_download_running() -> bool:
