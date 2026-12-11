@@ -23,8 +23,6 @@ from api.thumbnails.unreadable import undecodable
 
 pillow_heif.register_heif_opener()
 
-pillow_heif.register_heif_opener()
-
 # Only the scan and duplicate detection hash, not the API server that imports
 # this module.
 if TYPE_CHECKING:

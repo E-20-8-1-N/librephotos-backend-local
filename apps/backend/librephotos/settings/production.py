@@ -263,13 +263,13 @@ INSTALLED_APPS = [
     "allauth.socialaccount.providers.openid_connect",
 ]
 
-SITE_ID = 1
-
 PAM_USERS = {
     "is_active": True,
     "is_staff": True,
     "is_superuser": True,
 }
+
+SITE_ID = 1
 
 _WORKER_CONCURRENCY = env_int("WORKER_CONCURRENCY", None)
 TASK_WORKERS: int | None = _WORKER_CONCURRENCY or max(1, env_int("Q_WORKERS", 2))
@@ -858,10 +858,11 @@ MIDDLEWARE = [
     "allauth.account.middleware.AccountMiddleware",
 ]
 
+
 AUTHENTICATION_BACKENDS = [
-    "api.accounts.pam.PAMBackend",
-    # "django_pam.auth.backends.PAMBackend",
     "django.contrib.auth.backends.ModelBackend",
+    # "django_pam.auth.backends.PAMBackend",
+    "api.accounts.pam.PAMBackend",
     "api.accounts.sign_in_backend.AnyCaseUsernameBackend",
 ]
 
@@ -1027,3 +1028,5 @@ SOCIALACCOUNT_STORE_TOKENS = False
 # username/password login is our own simplejwt endpoint and is untouched, so
 # hybrid login still works as the maintainer asked.
 SOCIALACCOUNT_ONLY = True
+
+MOBILE_SSO_REDIRECTS = env_list("MOBILE_SSO_REDIRECTS", ["librephotos://"])

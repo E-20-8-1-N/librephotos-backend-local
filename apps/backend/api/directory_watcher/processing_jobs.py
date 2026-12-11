@@ -60,11 +60,7 @@ from api.photos.paths import folder_path_q
 from api.photos.right_drive import on_wrong_drive
 from api.runtime import sidecars
 from api.runtime.features import feature_enabled
-from api.runtime.ml_models import (
-    SEARCH_MODEL_MISSING,
-    ocr_model_exists,
-    search_model_exists,
-)
+from api.runtime.ml_models import ocr_model_exists
 from api.runtime.planner_stats import refresh_planner_stats
 from api.search import semantic
 from api.search.semantic import TAG_THING_TYPE
@@ -345,7 +341,7 @@ def _untagged_photos(user: User) -> QuerySet[Photo]:
 def photos_to_tag(user: User, full_scan: bool) -> QuerySet[Photo]:
     """The photos of ``user`` the Things job covers (#2765).
 
-    Without ``full_scan`` the photos without OpenCLIP tags; with it every
+    Without ``full_scan`` the photos without generated Things; with it every
     photo with a big thumbnail (the tagger reads it), tagged or not.
     """
     if not full_scan:
@@ -355,13 +351,13 @@ def photos_to_tag(user: User, full_scan: bool) -> QuerySet[Photo]:
 
 def generate_tags(user: User, job_id: UUID, full_scan: bool = False) -> None:
     """
-    Detect the things in the photos of ``user`` with OpenCLIP.
+    Detect the things in the photos of ``user`` with the external container.
 
     The photos are selected by need, not by when they were added: a photo a
     cancelled or failed run did not reach is picked up by the next one
     (#2212), like the search embeddings job does. ``full_scan`` (Detect
-    things again, #2765) tags every photo again, for a changed tag list or
-    confidence; a cancelled full run is not resumed by the next plain one.
+    things again, #2765) tags every photo again; a cancelled full run is not
+    resumed by the next plain one.
 
     Args:
         user: The user whose photos to process
@@ -374,10 +370,6 @@ def generate_tags(user: User, job_id: UUID, full_scan: bool = False) -> None:
 
     try:
         photos = photos_to_tag(user, full_scan)
-        if not search_model_exists() and photos.exists():
-            lrj.fail(error=SEARCH_MODEL_MISSING)
-            return
-
         photo_ids = _begin_photo_scan(lrj, photos)
         if not photo_ids:
             return
@@ -402,7 +394,7 @@ def generate_tag_job(photo_id: UUID | Photo, job_id: str, force: bool = False) -
     Args:
         photo_id: Primary key of the photo to process
         job_id: Job ID for tracking progress
-        force: Replace the photo's OpenCLIP tags if it has them
+        force: Replace the photo's generated Things if it has them
     """
     photo = _photo_for_task(photo_id, job_id)
     if photo is None:
@@ -560,8 +552,6 @@ def generate_im2txt_job(photo_id: UUID, job_id: UUID | str) -> None:
                 caption, force=False, job_id=job_id
             ):
                 raise RuntimeError("No caption or Things were generated")
-    except JobCancelledError:
-        return
     except Exception as failure:
         error = _record_photo_error(photo, failure)
     _count_photo(job_id, photo.pk, error is not None, error)

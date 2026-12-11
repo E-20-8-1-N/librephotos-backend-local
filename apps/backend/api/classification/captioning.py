@@ -10,6 +10,7 @@ from api.classification import caption_generator
 from api.jobs.queue import caption_inference_slot
 from api.models.long_running_job import JobCancelledError, LongRunningJob
 from api.models.photo_caption import PhotoCaption
+from api.photos.loaded_picture import still_the_loaded_picture
 from api.runtime.features import feature_enabled
 
 logger = logging.getLogger(__name__)
@@ -23,8 +24,11 @@ def captioning_available() -> bool:
     return feature_enabled("IMAGE_CAPTIONING")
 
 
-def caption_photo(caption: PhotoCaption) -> str:
+def caption_photo(caption: PhotoCaption) -> str | None:
     if not generate_external_caption(caption):
+        with transaction.atomic():
+            if not still_the_loaded_picture(caption.photo):
+                return None
         raise CaptionError(
             f"photo {caption.photo.image_hash} has no thumbnail to caption"
         )
@@ -99,9 +103,7 @@ def generate_external_caption(
         image_path = caption.resolve_thumbnail_path()
         if image_path is None:
             return False
-        text, tags = caption_generator.generate(
-            image_path, check_cancelled=check_cancelled
-        )
+        text, tags = caption_generator.generate(image_path, check_cancelled=check_cancelled)
         check_cancelled(force=True)
         text = text.replace("<start>", "").replace("<end>", "").strip()
         if caption_on and not text:

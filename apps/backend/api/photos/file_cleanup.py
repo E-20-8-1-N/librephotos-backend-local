@@ -28,14 +28,7 @@ def delete_thumbnail_files(photo_hash: str) -> None:
     """Remove every thumbnail file named after ``photo_hash``, and the copies
     without metadata made for library shares (#2731)."""
     delete_copies(photo_hash)
-    paths = set(thumbnail_file_paths(photo_hash))
-    # Older scans could leave an animated preview in the big-thumbnail folder.
-    paths.update(
-        path.removesuffix(".webp") + ".mp4"
-        for path in tuple(paths)
-        if path.endswith(".webp")
-    )
-    for path in paths:
+    for path in thumbnail_file_paths(photo_hash):
         if os.path.exists(path):
             try:
                 os.remove(path)

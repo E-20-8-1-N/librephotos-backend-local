@@ -105,8 +105,8 @@ startup_phase starting >/dev/null
 python -m librephotos.startup_page serve --status-file "$startup_status_file" "${startup_page_args[@]}" &
 startup_page_pid=$!
 stop_startup_page() {
-    kill "$startup_page_pid" 2>/dev/null
-    wait "$startup_page_pid" 2>/dev/null
+    kill "$startup_page_pid" 2>/dev/null || true
+    wait "$startup_page_pid" 2>/dev/null || true
     startup_page_pid=""
 }
 # docker stop while the page is up (bash is PID 1 and ignores SIGTERM unless

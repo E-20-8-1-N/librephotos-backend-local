@@ -933,10 +933,6 @@ def _models_of_type_exist(model_type: str) -> bool:
     )
 
 
-def captioning_model_exists() -> bool:
-    return _models_of_type_exist(MlTypes.CAPTIONING)
-
-
 SEARCH_MODEL_MISSING = "The search model is not downloaded."
 
 
@@ -1007,12 +1003,8 @@ def download_missing_models(user: User) -> None:
 
 
 def captioning_model_prerequisites(user: User) -> list[JobStep]:
-    """The model download to chain in front of a caption job, when it is needed.
-
-    A fresh install, or captioning turned on again after #2218 skipped the
-    files, has no captioner on disk yet.
-    """
-    return [] if captioning_model_exists() else [_download_step(user)]
+    """The external container owns its model, so no local download is needed."""
+    return []
 
 
 def model_download_running() -> bool:
