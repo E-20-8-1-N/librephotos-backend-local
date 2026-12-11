@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 
@@ -6,28 +6,18 @@ from api.directory_watcher.processing_jobs import generate_caption_job, generate
 from api.metadata import edits
 from api.models import LongRunningJob, MetadataEdit, PhotoMetadata
 from api.models.photo_caption import PhotoCaption
-from api.search.semantic import OPENCLIP
 from api.tests.utils import create_test_photo, create_test_user
 
-GENERATE_CAPTION = "api.classification.captioning.generate_caption"
+GENERATE_CAPTION = "api.classification.caption_generator.generate"
 CAPTIONING_AVAILABLE = (
     "api.directory_watcher.processing_jobs.captioning.captioning_available"
 )
-TAGS_SIDECAR = "api.search.semantic.sidecars.post"
 
 
 def _running_job(user, job_type):
     job = LongRunningJob.create_job(user=user, job_type=job_type, start_now=True)
     job.update_progress(current=0, target=1)
     return job
-
-
-def _tags_reply(tags):
-    response = MagicMock()
-    response.status_code = 200
-    response.raise_for_status.return_value = None
-    response.json.return_value = {"tags": {"tags": tags}}
-    return response
 
 
 def _captions(photo):
@@ -41,9 +31,9 @@ class CaptionJobKeepsTheUsersCaptionTest(TestCase):
     def _caption_while(self, photo, user_edit):
         job = _running_job(self.user, LongRunningJob.JOB_GENERATE_CAPTIONS)
 
-        def sidecar(**kwargs):
+        def sidecar(*args, **kwargs):
             user_edit()
-            return "a dog on a beach"
+            return "a dog on a beach", "dog, beach"
 
         with (
             patch(CAPTIONING_AVAILABLE, return_value=True),
@@ -84,14 +74,14 @@ class TagJobKeepsTheUsersCaptionTest(TestCase):
 
         def sidecar(*args, **kwargs):
             edits.set_caption(photo, "our summer", user)
-            return _tags_reply(["beach"])
+            return "A beach", "beach"
 
-        with patch(TAGS_SIDECAR, side_effect=sidecar):
+        with patch(GENERATE_CAPTION, side_effect=sidecar):
             generate_tag_job(photo.pk, job.job_id)
 
         captions = _captions(photo)
         self.assertEqual("our summer", captions["user_caption"])
-        self.assertEqual({"tags": ["beach"]}, captions[OPENCLIP])
+        self.assertEqual("beach", captions["im2txt_tag"])
 
 
 class UserCaptionKeepsTheGeneratedCaptionTest(TestCase):
@@ -112,7 +102,7 @@ class UserCaptionKeepsTheGeneratedCaptionTest(TestCase):
 
         with (
             patch(CAPTIONING_AVAILABLE, return_value=True),
-            patch(GENERATE_CAPTION, return_value="a dog"),
+            patch(GENERATE_CAPTION, return_value=("a dog", "dog")),
             patch.object(manager, "get_or_create", job_stores_after_the_users_load),
         ):
             edits.set_caption(photo, "my own caption", user)

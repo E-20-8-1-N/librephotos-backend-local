@@ -208,6 +208,7 @@ class ScanPhotosViewHappyPathTest(ScanViewTestBase):
 
     @override_config(OCR_MODEL="None")
     @override_settings(FEATURE_FACE_DETECTION=False, FEATURE_IMAGE_CAPTIONING=False)
+    @override_config(OCR_MODEL="none")
     def test_only_openclip_is_needed_with_faces_and_captioning_off(self):
         with override_settings(MEDIA_ROOT=self._media_root_with_only_openclip()):
             response = self.call_view(ScanPhotosView, models_exist=None)

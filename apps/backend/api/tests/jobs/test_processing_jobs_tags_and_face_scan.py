@@ -16,7 +16,6 @@ from django.utils import timezone
 from api.directory_watcher import processing_jobs
 from api.directory_watcher.processing_jobs import generate_tags, scan_faces
 from api.models import LongRunningJob, Photo, QueuedTask
-from api.search.semantic import OPENCLIP
 from api.tests.queue_recorder import run_queued
 from api.tests.utils import (
     cancelled_while_queuing,
@@ -31,7 +30,6 @@ def _job(job_id):
     return LongRunningJob.objects.get(job_id=str(job_id))
 
 
-@patch("api.directory_watcher.processing_jobs.search_model_exists", new=lambda: True)
 class GenerateTagsCharacterizationTest(TestCase):
     """Pin current behaviour of ``generate_tags``."""
 
@@ -41,22 +39,22 @@ class GenerateTagsCharacterizationTest(TestCase):
 
     # ---- happy path -------------------------------------------------
 
-    def test_without_its_model_the_job_fails_at_once_and_queues_nothing(self):
-        create_test_photo(owner=self.user)
+    def test_external_things_do_not_require_the_local_search_model(self):
+        photo = create_test_photo(owner=self.user)
         with (
             patch(
-                "api.directory_watcher.processing_jobs.search_model_exists",
+                "api.runtime.ml_models.search_model_exists",
                 return_value=False,
-            ),
-            patch(
-                "api.directory_watcher.processing_jobs._queue_per_photo_tasks"
-            ) as queue,
+            ) as model_exists,
+            queued_pieces() as queue,
         ):
             generate_tags(self.user, self.job_id)
 
-        queue.assert_not_called()
+        queue.assert_called_once()
+        self.assertEqual(photo.pk, queue.call_args.args[1])
+        model_exists.assert_not_called()
         job = LongRunningJob.objects.get(job_id=self.job_id)
-        self.assertTrue(job.finished and job.failed)
+        self.assertFalse(job.finished or job.failed)
 
     def test_queues_one_async_task_per_untagged_photo(self):
         photos = [create_test_photo(owner=self.user) for _ in range(3)]
@@ -96,26 +94,24 @@ class GenerateTagsCharacterizationTest(TestCase):
         self.assertFalse(job.failed)
 
     def test_photo_already_tagged_with_active_model_is_skipped(self):
-        create_test_photo(
-            owner=self.user, captions_json={"openclip_vitb32": {"tags": []}}
-        )
+        create_test_photo(owner=self.user, captions_json={"im2txt_tag": ""})
         pending = create_test_photo(owner=self.user, captions_json={"im2txt": "a cat"})
 
         with queued_pieces() as async_task:
             generate_tags(self.user, self.job_id)
 
-        # Only the photo missing an OpenCLIP key is queued: a caption row
+        # Only the photo missing the caption-generator key is queued: a caption row
         # without its tags does not count as tagged.
         self.assertEqual(async_task.call_count, 1)
         self.assertEqual(async_task.call_args.args[1], pending.pk)
         self.assertEqual(_job(self.job_id).progress_target, 1)
 
     def test_tags_of_an_earlier_tagger_do_not_count(self):
-        """Only OpenCLIP's key marks a photo as tagged."""
+        """Only caption-generator's key marks a photo as tagged."""
         earlier = create_test_photo(
             owner=self.user, captions_json={"an_earlier_tagger": {"tags": ["x"]}}
         )
-        create_test_photo(owner=self.user, captions_json={OPENCLIP: {"tags": []}})
+        create_test_photo(owner=self.user, captions_json={"im2txt_tag": ""})
 
         with queued_pieces() as async_task:
             generate_tags(self.user, self.job_id)

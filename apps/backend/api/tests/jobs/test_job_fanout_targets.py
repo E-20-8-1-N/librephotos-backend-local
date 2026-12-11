@@ -20,7 +20,6 @@ from django.utils import timezone
 from api.directory_watcher import processing_jobs
 from api.models import LongRunningJob, Photo
 from api.models.photo_caption import PhotoCaption
-from api.search.semantic import OPENCLIP
 from api.tests.queue_recorder import run_queued
 from api.tests.utils import create_test_photo, create_test_user, queued_pieces
 from api.video import color, transcode_cache
@@ -40,11 +39,10 @@ def meanwhile(writer: Callable[[], None]) -> object:
 
 def tag(photo: Photo) -> None:
     PhotoCaption.objects.update_or_create(
-        photo=photo, defaults={"captions_json": {OPENCLIP: {"tags": []}}}
+        photo=photo, defaults={"captions_json": {"im2txt_tag": ""}}
     )
 
 
-@patch("api.directory_watcher.processing_jobs.search_model_exists", new=lambda: True)
 class QueuedFanOutTest(TestCase):
     def setUp(self) -> None:
         self.user = create_test_user()
