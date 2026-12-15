@@ -334,11 +334,8 @@ def _is_model_selected(model: MlModel) -> bool:
     """
     model_type = model["type"]
     if model_type == MlTypes.CAPTIONING:
-        return (
-            feature_enabled("IMAGE_CAPTIONING")
-            and captioning_model_selected()
-            and (bool(site_config.CAPTIONS_ASKED_FOR) or captioning_model_exists())
-        )
+        # The inference server owns its caption/Thing model.
+        return False
     if model_type == MlTypes.CLIP:
         # Tags, semantic search and similar photos: always needed.
         return True

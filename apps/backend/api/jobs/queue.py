@@ -2,19 +2,24 @@ from __future__ import annotations
 
 import inspect
 import logging
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import time
+from contextlib import contextmanager
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from typing import Literal, NamedTuple
 from uuid import UUID
 
 from django import db
+from django.conf import settings
+from django.core.files import locks
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from api.drf.exceptions import JobAlreadyRunning, QueueBusy
+from api.drf.exceptions import JobAlreadyRunning, QueueBusy, ServiceUnavailable
 from api.jobs import store
 from api.jobs.payload import Queueable
 from api.models.long_running_job import LongRunningJob
@@ -46,6 +51,32 @@ class JobStep(NamedTuple):
     func: TaskFunc
     args: tuple[Queueable, ...] = ()
     kwargs: Mapping[str, Queueable] | None = None
+
+
+@contextmanager
+def caption_inference_slot(check_cancelled: Callable[[], None]) -> Iterator[None]:
+    """Run one caption request at a time across web and Django-Q processes.
+
+    The OS releases the lock when a worker exits, including on a crash. Never
+    unlink the file: waiters must keep locking the same inode. No database
+    transaction stays open while a worker waits or inference runs.
+    """
+    path = Path(settings.MEDIA_ROOT) / ".caption-inference.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        deadline = time.monotonic() + settings.CAPTION_MODEL_TIMEOUT_SEC
+        while not locks.lock(handle, locks.LOCK_EX | locks.LOCK_NB):
+            check_cancelled()
+            if time.monotonic() >= deadline:
+                raise ServiceUnavailable(
+                    "Caption inference is busy", code="caption_inference_busy"
+                )
+            time.sleep(0.1)
+        try:
+            check_cancelled()
+            yield
+        finally:
+            locks.unlock(handle)
 
 
 def _check_call(step: JobStep) -> None:
@@ -235,31 +266,14 @@ def run_chain_now(
     user: User,
     steps: Sequence[JobStep],
     *,
-    prerequisites: Sequence[JobStep] = (),
+    prerequisites: Sequence[Task] = (),
     exclusive: bool = True,
     dispatch: Dispatch = "thread",
 ) -> list[LongRunningJob]:
     _check_steps(steps)
-    for prerequisite in prerequisites:
-        _check_call(prerequisite)
     with transaction.atomic():
         jobs = _create_chain_jobs(user, steps, exclusive)
-        prerequisite_tasks = [
-            Task(
-                step.func,
-                step.args,
-                {
-                    **(step.kwargs or {}),
-                    "job_id": LongRunningJob.create_job(
-                        user=user, job_type=step.job_type
-                    ).job_id,
-                },
-            )
-            for step in prerequisites
-        ]
-        transaction.on_commit(
-            partial(_run_now, prerequisite_tasks, steps, jobs, dispatch)
-        )
+        transaction.on_commit(partial(_run_now, prerequisites, steps, jobs, dispatch))
     return jobs
 
 
