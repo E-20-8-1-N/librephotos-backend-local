@@ -321,7 +321,7 @@ def needs_thumbnails() -> Q:
 
 
 def needs_things() -> Q:
-    """Photos that carry no generated Things: what an incremental Things run reads.
+    """Photos that carry no caption Things: what an incremental Things run reads.
 
     Over one-to-one relations only, so the library processing status can
     count it in one aggregate with the other stages (#2741).
@@ -334,7 +334,7 @@ def needs_things() -> Q:
 
 
 def _untagged_photos(user: User) -> QuerySet[Photo]:
-    """Photos of ``user`` that carry no caption-generator Things."""
+    """Photos of ``user`` that carry no caption Things."""
     return Photo.objects.owned_by(user).filter(needs_things())
 
 
@@ -548,7 +548,9 @@ def generate_im2txt_job(photo_id: UUID, job_id: UUID | str) -> None:
         if feature_enabled("IMAGE_CAPTIONING") or feature_enabled(
             "SCENE_CLASSIFICATION"
         ):
-            if not captioning.generate_external_caption(caption, force=False):
+            if not captioning.generate_external_caption(
+                caption, force=False, job_id=job_id
+            ):
                 raise RuntimeError("No caption or Things were generated")
     except Exception as failure:
         error = _record_photo_error(photo, failure)
