@@ -2043,6 +2043,20 @@
       "expect": "ok"
     },
     {
+      "spec": "scanning/PhotosBeforeModels.tla",
+      "config": "scanning/PhotosBeforeModelsOneWorkerEndless.cfg",
+      "expect": "ok"
+    },
+    {
+      "spec": "scanning/PhotosBeforeModels.tla",
+      "config": "scanning/PhotosBeforeModelsShared.cfg",
+      "expect": {
+        "status": "liveness",
+        "name": "PhotosShown"
+      },
+      "mutation": "Remove the reserved ingestion worker while the sole regular worker remains occupied by a model download"
+    },
+    {
       "spec": "uploads/ChunkedUpload.tla",
       "config": "uploads/CU_broken_claimoutsidetxn.cfg",
       "expect": {

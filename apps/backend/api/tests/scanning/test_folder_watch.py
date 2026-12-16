@@ -21,8 +21,14 @@ from api.directory_watcher.folder_watch import (
     drive_entry,
 )
 from api.directory_watcher.mount_watch import Mount
+from api.jobs import store
 from api.jobs.pool import Pool, PoolSettings
-from api.models import LibraryLook, LongRunningJob, QueuedTask
+from api.jobs.queue import enqueue_job
+from api.jobs.worker import Worker
+from api.jobs.worker_settings import WorkerSettings
+from api.models import LibraryLook, LongRunningJob, Photo, QueuedTask
+from api.models.task_queue import DEFAULT_QUEUE, QUEUED, RUNNING, SCAN_QUEUE
+from api.runtime import ml_models
 from api.runtime.folder_events import TooManyFoldersError
 from api.tests.queue_recorder import queued_calls
 from api.tests.scanning.library_watch import WatchedLibraryCase
@@ -39,6 +45,10 @@ class FakeEvents:
 
     def stop(self):
         self.living = False
+
+
+def blocked_background_job(user, job_id):
+    raise AssertionError("The scan worker must not run background jobs")
 
 
 class FolderWatchCase(WatchedLibraryCase):
@@ -107,10 +117,18 @@ class FolderWatchTest(FolderWatchCase):
 
         self.assertEqual(self.handed_over(), [([], [self.library])])
 
-    def test_the_first_look_waits_for_a_busy_computer_but_not_for_ever(self):
+    def test_the_first_look_does_not_wait_for_a_busy_computer(self):
         self.idle = False
         self.watch.look()
-        self.pass_seconds(600)
+
+        self.pass_seconds(SETTLE_SECONDS + 30)
+
+        self.assertEqual(self.handed_over(), [([], [self.library])])
+
+    def test_a_regular_look_waits_for_a_busy_computer_but_not_for_ever(self):
+        self.watch_settled()
+        self.idle = False
+        self.pass_seconds(24 * HOUR, step=HOUR)
         self.assertEqual(self.handed_over(), [])
 
         self.pass_seconds(1500, step=30)
@@ -324,6 +342,49 @@ class FolderWatchTest(FolderWatchCase):
             self.pass_seconds(RETRY_SECONDS + 10)
 
         self.assertEqual(self.look().places, {self.library: "limited"})
+
+
+class StartupScanTest(FolderWatchCase):
+    def test_files_added_while_closed_appear_before_background_jobs_finish(self):
+        download = enqueue_job(
+            self.user,
+            LongRunningJob.JOB_DOWNLOAD_MODELS,
+            blocked_background_job,
+            self.user,
+        )
+        held = store.claim("busy:0:123", (DEFAULT_QUEUE,))
+        caption = enqueue_job(
+            self.user,
+            LongRunningJob.JOB_GENERATE_IM2TXT,
+            blocked_background_job,
+            self.user,
+        )
+        new = self.picture("arrived-while-closed.jpg")
+        self.idle = False
+        self.watch.look()
+        self.pass_seconds(SETTLE_SECONDS + 30)
+        worker = Worker(
+            1,
+            threading.Event(),
+            [2, 1],
+            WorkerSettings(queues=(SCAN_QUEUE,)),
+        )
+
+        with patch.object(ml_models, "do_all_models_exist", return_value=False):
+            for _ in range(4):
+                worker.run_one()
+
+        self.assertEqual(self.known_files(), [new])
+        photo = Photo.objects.owned_by(self.user).get()
+        self.assertIsNotNone(photo.metadata_read_at)
+        self.assertGreater(photo.thumbnail.aspect_ratio, 0)
+        self.assertTrue(self.scans().get().finished)
+        self.assertEqual(RUNNING, QueuedTask.objects.get(pk=held.pk).status)
+        self.assertEqual(QUEUED, QueuedTask.objects.get(job_id=caption.job_id).status)
+        download.refresh_from_db()
+        caption.refresh_from_db()
+        self.assertFalse(download.finished)
+        self.assertFalse(caption.finished)
 
 
 class PlacesWithoutEventsTest(FolderWatchCase):
