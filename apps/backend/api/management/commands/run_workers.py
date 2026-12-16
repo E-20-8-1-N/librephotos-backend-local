@@ -38,6 +38,7 @@ class Command(BaseCommand):
                     keep_warm=0 if forks_workers() else 1,
                 ),
                 on_demand=True,
+                scan_worker=True,
                 sizer=parallel.Sizer(workers),
                 every_minute=parallel.FastFirstImport(),
                 watchdog=check_services,

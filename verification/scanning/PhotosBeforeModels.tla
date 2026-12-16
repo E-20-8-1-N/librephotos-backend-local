@@ -1,6 +1,7 @@
 ------------------------- MODULE PhotosBeforeModels -------------------------
 (* The first scan of a new installation and the download of the models the   *)
-(* recognition needs (about 990 MB), on Workers workers.                     *)
+(* recognition needs (about 990 MB), on Workers regular workers and one       *)
+(* scan-only worker reserved by jobs.pool.Pool.start_scan_worker.             *)
 (*  Init      : the setup's settings step has queued Download Models         *)
 (*              (start_model_download, apps/backend/api/runtime/ml_models.py)*)
 (*              or not: an admin of the environment never saw that step.     *)
@@ -25,6 +26,7 @@
 (* not wait), "parked" (always behind a new download), "unlocked" (the open  *)
 (* download may end between being found and being waited for) and            *)
 (* "forgotten" (EndLoad queues nothing again).                               *)
+(* "shared" removes the reserved scan worker.                                *)
 (* Endless = TRUE: a download need not end, so nothing the user waits for    *)
 (* may stand behind it.                                                      *)
 (* Left out: the order of the groups (GroupRace), killed workers             *)
@@ -34,6 +36,7 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS Workers, Design, Endless
 Jobs == {"load", "second", "scan", "read", "rec"}
 Loads == {"load", "second"}
+Ingestion == {"scan", "read"}
 VARIABLES job, behind, seen, models, online, tried, found
 vars == <<job, behind, seen, models, online, tried, found>>
 
@@ -63,7 +66,9 @@ AskScan ==
           /\ UNCHANGED behind
   /\ UNCHANGED <<seen, models, online, tried, found>>
 Run(j) == /\ job[j] = "queued"
-          /\ Cardinality({k \in Jobs : job[k] = "running"}) < Workers
+          /\ LET running == {k \in Jobs : job[k] = "running"}
+             IN IF Design = "shared" THEN Cardinality(running) < Workers
+                ELSE j \in Ingestion \/ Cardinality(running \ Ingestion) < Workers
           /\ job' = [job EXCEPT ![j] = "running"]
           /\ UNCHANGED <<behind, seen, models, online, tried, found>>
 EndLoad(j) ==

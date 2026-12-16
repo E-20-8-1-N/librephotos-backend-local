@@ -12,12 +12,28 @@ from api.directory_watcher import library_check, library_survey
 from api.models import LibraryLook, LongRunningJob, Photo, QueuedTask
 from api.photos import indexed_mtimes
 from api.photos.files import detach_missing_files
+from api.runtime import ml_models
 from api.tests.queue_recorder import run_queued
 from api.tests.scanning.library_watch import WatchedLibraryCase, write_picture
 from api.tests.utils import create_test_job, create_test_library_folder
 
 
 class NewFilesTest(WatchedLibraryCase):
+    def test_new_photos_do_not_wait_for_missing_recognition_models(self):
+        self.picture("a.jpg")
+
+        with patch.object(ml_models, "do_all_models_exist", return_value=False):
+            library_check.check_library(self.user, [], [self.library])
+
+        scan = QueuedTask.objects.get(func__endswith="scan_photos")
+        self.assertEqual(scan.status, "queued")
+        self.assertIsNone(scan.after_id)
+        self.assertFalse(
+            LongRunningJob.objects.filter(
+                job_type=LongRunningJob.JOB_DOWNLOAD_MODELS
+            ).exists()
+        )
+
     def test_only_the_new_picture_of_a_folder_is_scanned(self):
         old = self.picture("trip", "a.jpg")
         self.scanned_before()
@@ -278,6 +294,22 @@ class WaitingTest(WatchedLibraryCase):
         self.work()
 
         self.assertEqual(self.known_files(), [self.path("a.jpg")])
+
+    def test_it_still_waits_for_jobs_that_change_library_paths(self):
+        self.picture("a.jpg")
+        for job_type in (
+            LongRunningJob.JOB_MOVE_PHOTOS,
+            LongRunningJob.JOB_RENAME_PHOTOS,
+            LongRunningJob.JOB_CHECK_FILE_CONTENTS,
+            LongRunningJob.JOB_EMPTY_TRASH,
+        ):
+            with self.subTest(job_type=job_type):
+                running = create_test_job(started_by=self.user, job_type=job_type)
+
+                self.check(rounds=1)
+
+                self.assertFalse(self.scans().exists())
+                running.complete()
 
     def test_online_only_files_are_left_alone(self):
         self.picture("a.jpg")

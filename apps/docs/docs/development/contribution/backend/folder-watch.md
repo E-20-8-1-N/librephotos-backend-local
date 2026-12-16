@@ -27,6 +27,10 @@ The thread runs in the pool process of `manage.py run_workers`. `Pool.watch_fold
 
 `folder_watch` is imported when the thread starts. With the switch off the thread reads the switch once a minute and keeps its database connection (`close_if_unusable_or_obsolete`), so an installation with the switch off pays one small query a minute.
 
+<Since version="1.8.0" /> Folder checks, local `scan_photos` tasks and their file-group and sidecar tasks use the `scan` queue (`jobs.store.ROUTES`, including the staged fan-out). `run_workers` enables one reserved worker at slot `PoolSettings.workers`, outside the adjustable background width. It starts only for ready scan work, claims only that queue, and follows the usual idle timeout, memory limits, leases, retries and shutdown. Regular workers can help with that queue too. A background pool whose workers are all occupied therefore cannot hold up ingestion. A running reserved task does not keep idle background workers alive.
+
+At startup `store.route_waiting_tasks` moves pending default-queue tasks onto their current routes, including checks saved before the scan queue existed. Dependencies and tasks still running are untouched. A lost task from an older worker gets its current route when `_lost` requeues it. Explicit non-default queues are preserved.
+
 ### From events to a check
 
 A batch is handed over when nothing happened for 10 seconds, or after 5 minutes of steady work, so a copy of thousands of photos becomes a few scans. It holds at most 1,000 places; after that it is the whole library folder. It is not handed over while a check of that user waits or while a scan, a folder change, a content check or the emptying of the trash runs. It keeps collecting then. The check of a file that is still being written does not count (see below), so a recording that is never done holds up nothing else.
@@ -36,6 +40,8 @@ Events that cannot matter are dropped at once: hidden files, files with other ex
 ### The check
 
 `check_library` lists the folders with `os.scandir`, which gives name, size and time without opening a file, and compares them with the record of the last read (`File.indexed_mtime_ns` and `indexed_sidecar_mtimes`, see [Scan grouping](./scan-grouping.md)). The groups that differ go into one job **Scan photos**, at most 10,000 files, and a second check is queued in the same transaction to run after it. That check finds the rest, and what changed while the scan ran.
+
+<Since version="1.8.0" /> The scan has no model-download prerequisite: reading metadata and making thumbnails need no recognition models. The normal scan follow-ups arrange downloads before recognition when needed. The checks for another scan, a path change, a content check or emptying the trash still apply; reserved capacity does not bypass them.
 
 - **Still being copied.** A file that changed in the last 10 seconds, or that another program has open for writing (Windows), is left for a later check of its folder: after 15 seconds, then 30, then every minute. That check has a key of its own for each folder (`unsettled_key`) and is not a waiting check (`check_waiting`). A check asks for it only when none of that folder is queued (`waiting_dedupe_keys`): one that is already at work may have listed the folder before the last write. A check that starts a scan asks for none; the check after the scan does, so a long copy keeps one chain of checks.
 - **Our own writes.** `record_own_write` updates the record in the same step as the write, so a rating written into a file compares as unchanged.
@@ -59,7 +65,7 @@ A recorded file of a compared folder that is not in its listing is gone (`librar
 
 ### Looks at a whole folder
 
-Events say nothing about the time LibrePhotos was closed. So 60 seconds after a watch started, the whole folder is compared once. It waits for a computer that is less than half busy, but no longer than 10 minutes. Then:
+Events say nothing about the time LibrePhotos was closed. So 60 seconds after a watch started, the whole folder is compared once. <Since version="1.8.0" /> This first look does not wait for idle CPU, including after a drive returns or a watch restarts. Later periodic looks wait for a computer that is less than half busy, but no longer than 10 minutes. Then:
 
 | Place | How it is known | Events | Look |
 | --- | --- | --- | --- |
@@ -109,5 +115,7 @@ Up to 1.7.0 the walk of a scan asked Windows three times about every file; it no
 ## Tests and the model
 
 `verification/scanning/LibraryWatch.tla` checks that every change is in the library in the end and that it comes to rest, with writes at any moment, lost events, an unplugged drive and a kill at any step. It has two kinds of checks that may run at the same time, the one of a hand-over or after a scan and the one of a file still being written, and another folder whose file is never done. Nine configurations break one rule each and fail.
+
+`verification/scanning/StartupScan.tla` checks that startup ingestion finishes even when all regular workers remain busy, CPU never becomes idle and recognition models remain unavailable. Its mutations put the check or file tasks back in the shared queue, wait for models, or wait for idle CPU. `api/tests/scanning/test_folder_watch.py` runs a real folder comparison, metadata read and thumbnail generation through a scan-only worker while a download remains running and captions remain queued. `api/tests/jobs/test_scan_worker.py` covers routing, reserved capacity, resizing, idling and crash recovery.
 
 `api/tests/infra/test_folder_events.py` makes, renames and deletes real files. `.github/workflows/folder-events.yml` runs it on Windows, macOS and Linux, on x64 and arm64, and on Windows also ejects a virtual disk that is being watched.

@@ -221,7 +221,9 @@ class FolderWatch:
         due = root.look_at
         if root.looked_at is not None:
             due = root.looked_at + _pause(path, root.place, library.has_links)
-        if now < due or (not idle and now < due + LONGEST_WAIT_SECONDS):
+        if now < due:
+            return
+        if root.looked_at is not None and not idle and now < due + LONGEST_WAIT_SECONDS:
             return
         root.looked_at = now
         library.batch.tree(path)

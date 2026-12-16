@@ -39,7 +39,6 @@ from api.jobs.queue import (
 from api.models import LibraryLook, LongRunningJob, Photo, User
 from api.photos.paths import excluded_folders, is_valid_path, library_roots
 from api.runtime.being_written import being_written
-from api.runtime.ml_models import missing_models_prerequisites
 
 logger = logging.getLogger(__name__)
 
@@ -331,7 +330,6 @@ def _start_scan(look: LibraryLook, found: Found, kept: Kept, places: Places) -> 
                     scan_photos,
                     user,
                     False,
-                    prerequisites=missing_models_prerequisites(user),
                     scan_files=found.paths,
                 )
                 request_check(user, places, job.job_id, pause=BUSY_PAUSE)

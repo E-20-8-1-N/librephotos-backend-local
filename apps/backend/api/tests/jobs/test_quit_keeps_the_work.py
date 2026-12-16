@@ -17,7 +17,7 @@ from api.jobs.queue import Task, enqueue_pieces, enqueue_task
 from api.jobs.worker import Worker
 from api.jobs.worker_settings import WorkerSettings
 from api.models import LongRunningJob, Photo, QueuedTask
-from api.models.task_queue import FAILED, QUEUED
+from api.models.task_queue import FAILED, QUEUED, SCAN_QUEUE
 from api.runtime import ml_models
 from api.search import embedding_jobs
 from api.search.embedding_jobs import batch_calculate_clip_embedding
@@ -159,7 +159,7 @@ class ScanQuitWhileItQueuesTest(TestCase):
         self.pool = Pool(PoolSettings(workers=1))
         self.process = BusyUntilKilled()
         self.pool.processes[0] = self.process
-        claimed = store.claim(self.pool.worker_name(0, self.process.pid), ["default"])
+        claimed = store.claim(self.pool.worker_name(0, self.process.pid), [SCAN_QUEUE])
         assert claimed is not None
         self.assertEqual(self.head.pk, claimed.pk)
         worker_module.run_task(claimed)
