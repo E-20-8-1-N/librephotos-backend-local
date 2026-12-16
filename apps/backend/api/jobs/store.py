@@ -25,6 +25,7 @@ from api.models.task_queue import (
     OPEN_STATUSES,
     QUEUED,
     RUNNING,
+    SCAN_QUEUE,
     WAITING,
     QueuedTask,
     TaskGroup,
@@ -33,6 +34,10 @@ from api.models.task_queue import (
 logger = logging.getLogger(__name__)
 
 ROUTES = {
+    "api.directory_watcher.library_check.check_library": SCAN_QUEUE,
+    "api.directory_watcher.scan_jobs.scan_photos": SCAN_QUEUE,
+    "api.directory_watcher.file_handlers.handle_file_group": SCAN_QUEUE,
+    "api.directory_watcher.file_handlers.handle_new_image": SCAN_QUEUE,
     "api.directory_watcher.processing_jobs.geolocation_job": GEOCODE_QUEUE,
 }
 CAPS = {GEOCODE_QUEUE: 1}
@@ -214,6 +219,13 @@ def lock_open(func: TaskFunc) -> QueuedTask | None:
         .order_by("-pk")
         .first()
     )
+
+
+def route_waiting_tasks() -> None:
+    for func, queue in ROUTES.items():
+        QueuedTask.objects.filter(
+            func=func, queue=DEFAULT_QUEUE, status__in=(WAITING, QUEUED)
+        ).update(queue=queue)
 
 
 def new_group(total: int) -> TaskGroup:
@@ -492,6 +504,9 @@ def _lost(
             return True
         requeued = rows.update(
             status=QUEUED,
+            queue=ROUTES.get(task.func, task.queue)
+            if task.queue == DEFAULT_QUEUE
+            else task.queue,
             worker="",
             lease_until=None,
             run_after=timezone.now() + delay,
@@ -519,7 +534,7 @@ def requeue_expired(still_running: Callable[[QueuedTask], bool] | None = None) -
     return requeued
 
 
-def demand(host: str, caps: Mapping[str, int]) -> int:
+def demand(host: str, caps: Mapping[str, int], *, exclude_worker: str = "") -> int:
     ready = QueuedTask.objects.filter(status=QUEUED, run_after__lte=timezone.now())
     by_queue = dict(
         ready.values("queue").annotate(count=Count("id")).values_list("queue", "count")
@@ -529,6 +544,8 @@ def demand(host: str, caps: Mapping[str, int]) -> int:
         for queue, count in by_queue.items()
     )
     running = QueuedTask.objects.filter(status=RUNNING, worker__startswith=f"{host}:")
+    if exclude_worker:
+        running = running.exclude(worker__startswith=exclude_worker)
     return claimable + running.count()
 
 

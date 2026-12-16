@@ -1,6 +1,56 @@
 {
   "checks": [
     {
+      "spec": "scanning/StartupScan.tla",
+      "config": "scanning/StartupScanStale.cfg",
+      "expect": {
+        "status": "liveness",
+        "name": "PhotosShown"
+      },
+      "mutation": "Do not reroute a persisted folder check out of its former default queue before starting workers"
+    },
+    {
+      "spec": "scanning/StartupScan.tla",
+      "config": "scanning/StartupScan.cfg",
+      "expect": "ok"
+    },
+    {
+      "spec": "scanning/StartupScan.tla",
+      "config": "scanning/StartupScanShared.cfg",
+      "expect": {
+        "status": "liveness",
+        "name": "PhotosShown"
+      },
+      "mutation": "Leave the startup folder check in the shared queue while every regular worker remains occupied"
+    },
+    {
+      "spec": "scanning/StartupScan.tla",
+      "config": "scanning/StartupScanHeadOnly.cfg",
+      "expect": {
+        "status": "liveness",
+        "name": "PhotosShown"
+      },
+      "mutation": "Reserve capacity for the scan head but leave its file-group and sidecar tasks in the shared queue"
+    },
+    {
+      "spec": "scanning/StartupScan.tla",
+      "config": "scanning/StartupScanPrerequisite.cfg",
+      "expect": {
+        "status": "liveness",
+        "name": "PhotosShown"
+      },
+      "mutation": "Make startup ingestion wait for recognition models that never finish downloading"
+    },
+    {
+      "spec": "scanning/StartupScan.tla",
+      "config": "scanning/StartupScanIdle.cfg",
+      "expect": {
+        "status": "liveness",
+        "name": "PhotosShown"
+      },
+      "mutation": "Wait for idle CPU before comparing the startup library while background jobs keep the computer busy"
+    },
+    {
       "spec": "auth/PamConfiguration.tla",
       "config": "auth/PamConfiguration.cfg",
       "expect": "ok"
@@ -1862,6 +1912,20 @@
       "spec": "scanning/PhotosBeforeModels.tla",
       "config": "scanning/PhotosBeforeModelsOneWorker.cfg",
       "expect": "ok"
+    },
+    {
+      "spec": "scanning/PhotosBeforeModels.tla",
+      "config": "scanning/PhotosBeforeModelsOneWorkerEndless.cfg",
+      "expect": "ok"
+    },
+    {
+      "spec": "scanning/PhotosBeforeModels.tla",
+      "config": "scanning/PhotosBeforeModelsShared.cfg",
+      "expect": {
+        "status": "liveness",
+        "name": "PhotosShown"
+      },
+      "mutation": "Remove the reserved ingestion worker while the sole regular worker remains occupied by a model download"
     },
     {
       "spec": "uploads/ChunkedUpload.tla",

@@ -267,6 +267,35 @@ Constants: `MaxWrites`, `MaxLeaves`, `MaxKills`, `MaxRaces` (own writes between 
 - Two queued main checks are modelled as one: they compare the same.
 - Left out: the regular looks (once a day, every hour, every 6 hours), which only repeat `Look`; the daily retry of given-up files in a whole look, which only empties `givenUp` like a return; another drive under the same letter (ScanOtherDrive); a scan somebody starts by hand; a write that does not change the time of the file, which no scan notices.
 
+## StartupScan
+
+Promise: settled photos found after startup become visible even if all regular workers stay occupied by unrelated jobs, CPU never becomes idle and recognition models never arrive. Last confirmed against the code at `29aeab62a9` plus this change.
+
+| Action | Code |
+|---|---|
+| `Route` | `jobs.pool.Pool.run` -> `jobs.store.route_waiting_tasks`: pending tasks saved before the scan queue existed get their current routes before workers and the folder watch start |
+| `Look` | `folder_watch.FolderWatch._look_when_due`: the first whole-folder look skips the idle-CPU guard after the settling interval; `_hand_over` and `library_check.request_check` queue the comparison |
+| `StartWorker` | `jobs.pool.Pool.start_scan_worker` and `start_worker`: one on-demand scan-only worker outside the adjustable background width, enabled by `management.commands.run_workers` |
+| `Claim(t)` | `jobs.worker.Worker.run_one` and `jobs.store.claim`, restricted to `SCAN_QUEUE`; regular workers are all occupied for the entire model run |
+| `Compare` | `library_check._start_scan` creates a runnable `scan_photos` job without model-download prerequisites |
+| `Scan` | `scan_jobs._queue_scan_work`, `jobs.store._stage_pieces`: file groups and sidecars use the same `ROUTES` as the head and folder check |
+| `Read` | `file_handlers.handle_file_group`: metadata and thumbnails make the photo visible, independently of recognition follow-ups |
+| `Crash` | `jobs.pool.Pool.replace` requeues a lost task through `store.requeue_worker`, or its lease expires; lease and restart delays are abstracted |
+| `IdleExit` | the reserved worker follows the configured idle timeout, and starts again only for ready scan work |
+
+Bounds: one reserved worker, three successive tasks (check, scan, file work), at most one crash. The check may already be queued when the process starts (`oldCheck`), or be requested by the new watch. `WorkerOwnsTask`, `ReadAfterScan` and `VisibleAfterRead` check task ownership and processing order; `PhotosShown` checks eventual visibility. There is no fairness assumption that unrelated work, model downloads or CPU load ever settle.
+
+| Config | Design | Kind | Expected |
+|---|---|---|---|
+| StartupScan | code | current code | ok |
+| StartupScanShared | shared | mutation: leave the folder check in the shared queue | liveness PhotosShown |
+| StartupScanHeadOnly | headOnly | mutation: reserve the check and head, but leave file work in the shared queue | liveness PhotosShown |
+| StartupScanPrerequisite | prerequisite | mutation: chain ingestion behind a model download | liveness PhotosShown |
+| StartupScanIdle | idle | mutation: make the startup look wait for idle CPU | liveness PhotosShown |
+| StartupScanStale | stale | mutation: leave a persisted check in its old shared queue | liveness PhotosShown |
+
+Left out: conflicting scans or path-changing jobs, which deliberately block ingestion (`LibraryWatch`); the internals of task leases, retries and job counts (`jobs/QueueLease`, `jobs/JobRetry`); drive and file-write guards (`LibraryWatch`, `LibraryWatchGone`); resource exhaustion and file or database operations that never return. This model abstracts a completed stage and its task outcome as one action; those existing models cover a crash between them. Real-worker tests cover queue routing, staged fan-out, resizing, idle exit, crash requeueing and a complete metadata/thumbnail import while unrelated jobs remain unfinished.
+
 ## LibraryWatchGone
 
 Promise: a photo whose file was deleted in a library folder is marked missing by itself, and no other photo is: not one whose drive is unplugged, replaced by another drive under the same letter or name, or away for a moment while the folders are listed, and not one whose file was moved to another place in the library. Last confirmed against the code in the PR that added it.
@@ -332,15 +361,15 @@ Promise: on a new installation the photos are there as soon as the scan is throu
 | Action | Code |
 |---|---|
 | `Init`, `AskScan` | `apps/backend/api/views/scan_triggers.py` `_start_photo_scan`: the scan on its own, then `download_missing_models`. The setup's settings step has queued the download before, or nobody has (an admin of the environment): then the scan is queued first |
-| `Run` | `python manage.py worker`, one task per worker; in any order here |
+| `Run` | `python manage.py run_workers`, one task per worker; `Pool.start_scan_worker` reserves a scan-only worker, so ingestion does not use the regular workers' slots in this model |
 | `EndLoad` | `apps/backend/api/runtime/ml_models.py` `download_models`; a second one waits for the first on the model's file lock. With the search model there, `resume_recognition` (`apps/backend/api/jobs/preparation.py`) queues the recognition of everybody whose last one ended without it |
-| `EndScan` | the scan has queued the groups of files; with one worker the download may run before them |
+| `EndScan` | the scan has queued the groups of files in the scan queue; the reserved worker can read them while the download still runs |
 | `EndRead` | `apps/backend/api/directory_watcher/scan_jobs.py` `_queue_followup_jobs`: `recognition_steps` behind `missing_models_prerequisites` while models are missing, with `continue_on_error`. `_add_in_order` (`apps/backend/api/jobs/queue.py`) waits behind the download that is open already, whose task `store.lock_open` locks until the chain is written |
 | `EndRec` | tags, search, faces and text; without the models they end without a result |
 | `Online`, `Retry` | the internet comes back; **Try again** (`POST /api/library/preparation/`, `start_recognition`), offered while the search model is missing only |
 | `Save` | saving the site settings downloads the missing models (`start_model_download`) |
 
-With one worker the photos still have to wait until the download lets go of it, so `PhotosShown` then needs a download that ends; with two it does not. `NotParked`: no worker waits for a download another one runs. Constants: `Workers`, `Design`, `Endless` (a download need not end).
+Even with one regular worker, `PhotosShown` needs no download to end: the reserved worker reads the scan's file groups. `NotParked`: no worker waits for a download another one runs. Constants: `Workers` (regular workers), `Design`, `Endless` (a download need not end). Reserved capacity last confirmed against `29aeab62a9` plus this change. The scan head ends before its single modelled file-work task is queued, so the model has at most one ingestion task running at once.
 
 Left out: the moment between the recognition finding no model and its row saying so. Models that arrive in it queue nothing; the next scan does. A download cancelled before it ran is not modelled either: `store.cancel_job_tasks` looks once more for tasks that were queued behind it meanwhile (`api/tests/jobs/test_preparation.py`).
 
@@ -348,7 +377,9 @@ Left out: the moment between the recognition finding no model and its row saying
 |---|---|---|---|---|---|
 | PhotosBeforeModels | 2 | code | FALSE | code | ok |
 | PhotosBeforeModelsOneWorker | 1 | code | FALSE | code | ok |
+| PhotosBeforeModelsOneWorkerEndless | 1 | code | TRUE | code, reserved ingestion while the sole regular worker downloads forever | ok |
 | PhotosBeforeModelsEndless | 2 | code | TRUE | code, `PhotosShown` only | ok |
+| PhotosBeforeModelsShared | 1 | shared | TRUE | mutation: remove reserved scan capacity | liveness PhotosShown |
 | PhotosBeforeModelsBrokenAfter | 2 | after | TRUE | the code before 1.8.0 | liveness PhotosShown |
 | PhotosBeforeModelsBrokenUnchained | 2 | unchained | FALSE | mutation: the recognition does not wait | NotBlind |
 | PhotosBeforeModelsBrokenParked | 2 | parked | FALSE | mutation: the recognition brings its own download | NotParked |

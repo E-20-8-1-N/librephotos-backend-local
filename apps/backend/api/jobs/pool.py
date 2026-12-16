@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from multiprocessing.context import BaseContext
 from multiprocessing.process import BaseProcess
@@ -25,7 +25,14 @@ from api.jobs import legacy_import, scheduler, store
 from api.jobs.worker import EXIT_IDLE, EXIT_MEMORY, EXIT_PARKED, EXIT_RECYCLE
 from api.jobs.worker_entry import worker_main
 from api.jobs.worker_settings import WorkerSettings
-from api.models.task_queue import HEAVY_QUEUE, RUNNING, QueuedTask, WorkerProcess
+from api.models.task_queue import (
+    HEAVY_QUEUE,
+    QUEUED,
+    RUNNING,
+    SCAN_QUEUE,
+    QueuedTask,
+    WorkerProcess,
+)
 from librephotos.standalone import standalone_executable
 
 logger = logging.getLogger(__name__)
@@ -63,6 +70,7 @@ class PoolSettings:
     scale_seconds: float = 5.0
     folder_watch: Callable[[threading.Event], object] | None = None
     on_demand: bool = False
+    scan_worker: bool = False
 
 
 @dataclass(frozen=True)
@@ -105,6 +113,7 @@ class Pool:
         self.process_class = start.process
         self.stop_event = self.context.Event()
         self.limits = self.context.Array("i", [settings.workers, settings.workers])
+        self.scan_limits = self.context.Array("i", [settings.workers + 1, 1])
         self.processes: dict[int, BaseProcess] = {}
         self.started: dict[int, float] = {}
         self.vouched: dict[int, tuple[datetime, datetime]] = {}
@@ -246,9 +255,14 @@ class Pool:
         return now - since <= VOUCH_LIMIT
 
     def start_worker(self, slot: int) -> None:
+        worker = self.settings.worker
+        limits = self.limits
+        if self.settings.scan_worker and slot == self.settings.workers:
+            worker = replace(worker, queues=(SCAN_QUEUE,), keep_warm=0)
+            limits = self.scan_limits
         process = self.process_class(
             target=worker_main,
-            args=(slot, self.stop_event, self.limits, self.settings.worker),
+            args=(slot, self.stop_event, limits, worker),
             name=f"librephotos-worker-{slot}",
             daemon=False,
         )
@@ -258,6 +272,7 @@ class Pool:
         logger.info("worker %s started (pid %s)", slot, process.pid)
 
     def run(self) -> None:
+        store.route_waiting_tasks()
         legacy_import.import_waiting_tasks()
         self.tick()
         try:
@@ -291,19 +306,41 @@ class Pool:
 
     def wanted(self) -> int:
         width = int(self.limits[0])
-        if not self.settings.on_demand or len(self.processes) >= width:
+        running = len(self.processes.keys() - {self.settings.workers})
+        if not self.settings.on_demand or running >= width:
             return width
         warm = min(width, self.settings.worker.keep_warm)
         caps = {**store.CAPS, HEAVY_QUEUE: int(self.limits[1])}
-        return max(warm, min(width, store.demand(self.host, caps)))
+        reserved = (
+            f"{self.host}:{self.settings.workers}:" if self.settings.scan_worker else ""
+        )
+        return max(
+            warm, min(width, store.demand(self.host, caps, exclude_worker=reserved))
+        )
+
+    def start_scan_worker(self) -> None:
+        slot = self.settings.workers
+        if (
+            not self.settings.scan_worker
+            or slot in self.processes
+            or slot in self.restart_at
+        ):
+            return
+        if QueuedTask.objects.filter(
+            queue=SCAN_QUEUE, status=QUEUED, run_after__lte=timezone.now()
+        ).exists():
+            self.start_worker(slot)
 
     def start_missing(self) -> None:
+        self.start_scan_worker()
         wanted = self.wanted()
+        running = len(self.processes.keys() - {self.settings.workers})
         for slot in range(int(self.limits[0])):
-            if len(self.processes) >= wanted:
+            if running >= wanted:
                 return
             if slot not in self.processes and slot not in self.restart_at:
                 self.start_worker(slot)
+                running += 1
 
     def _requeue(self, slot: int, process: BaseProcess, reason: str) -> str:
         try:
