@@ -43,6 +43,11 @@ class DeletedFilesCase(WatchedLibraryCase):
         lost = Photo.objects.owned_by(self.user).filter(main_file__missing=True)
         return sorted(lost.values_list("main_file__path", flat=True))
 
+    def assert_deleted(self, *paths):
+        known = self.known_files()
+        for path in paths:
+            self.assertNotIn(path, known)
+
     def note_marks(self):
         marked = []
         mark = library_check.mark_missing
@@ -58,13 +63,13 @@ class DeletedFilesCase(WatchedLibraryCase):
 
 
 class DeletedFilesTest(DeletedFilesCase):
-    def test_a_deleted_file_is_marked_missing_and_stays_in_the_library(self):
+    def test_a_deleted_file_is_deleted_from_the_library(self):
         os.remove(self.deleted)
 
         self.check(folders=[self.path("trip")])
 
-        self.assertEqual(self.missing(), [self.deleted])
-        self.assertEqual(Photo.objects.owned_by(self.user).count(), 3)
+        self.assert_deleted(self.deleted)
+        self.assertEqual(Photo.objects.owned_by(self.user).count(), 2)
 
     def test_only_the_folders_that_changed_are_compared(self):
         os.remove(self.deleted)
@@ -72,21 +77,22 @@ class DeletedFilesTest(DeletedFilesCase):
 
         self.check(folders=[self.path("trip")])
 
-        self.assertEqual(self.missing(), [self.deleted])
+        self.assert_deleted(self.deleted)
+        self.assertIn(self.below, self.known_files())
 
     def test_a_deleted_folder_is_named_itself(self):
         shutil.rmtree(self.path("trip", "day"))
 
         self.check(trees=[self.path("trip", "day")])
 
-        self.assertEqual(self.missing(), [self.below])
+        self.assert_deleted(self.below)
 
     def test_the_look_after_a_start_finds_what_was_deleted_meanwhile(self):
         shutil.rmtree(self.path("trip", "day"))
 
         self.check()
 
-        self.assertEqual(self.missing(), [self.below])
+        self.assert_deleted(self.below)
         self.assertIsNotNone(self.look().looked_at)
 
     def test_many_changed_folders_are_compared_in_one_go(self):
@@ -95,13 +101,13 @@ class DeletedFilesTest(DeletedFilesCase):
 
         self.check(folders=[*folders, self.path("trip")])
 
-        self.assertEqual(self.missing(), [self.deleted])
+        self.assert_deleted(self.deleted)
 
-    def test_a_file_that_comes_back_is_not_missing_any_more(self):
+    def test_a_file_that_comes_back_is_scanned_again(self):
         away = os.path.join(self.root, "b.jpg")
         shutil.move(self.deleted, away)
         self.check()
-        self.assertEqual(self.missing(), [self.deleted])
+        self.assert_deleted(self.deleted)
 
         shutil.move(away, self.deleted)
         self.check()
@@ -109,14 +115,15 @@ class DeletedFilesTest(DeletedFilesCase):
         self.assertEqual(self.missing(), [])
         self.assertEqual(len(self.known_files()), 3)
 
-    def test_the_parts_of_a_large_deletion_are_all_marked(self):
+    def test_the_parts_of_a_large_deletion_are_all_deleted(self):
         shutil.rmtree(self.path("trip", "day"))
         os.remove(self.deleted)
 
         with patch.object(library_gone, "FILES_AT_ONCE", 1):
             self.check()
 
-        self.assertEqual(self.missing(), sorted([self.below, self.deleted]))
+        self.assert_deleted(self.below, self.deleted)
+        self.assertEqual(Photo.objects.owned_by(self.user).count(), 1)
 
     def test_a_moved_file_is_never_missing(self):
         photo = Photo.objects.get(files__path=self.deleted)
@@ -198,7 +205,7 @@ class DeletedFilesTest(DeletedFilesCase):
 
         self.check(rounds=8)
 
-        self.assertEqual(self.missing(), [self.deleted])
+        self.assert_deleted(self.deleted)
         self.assertEqual(self.checks_waiting(), [([self.path("rec")], [])])
         writer.stop()
         self.work()
@@ -206,7 +213,6 @@ class DeletedFilesTest(DeletedFilesCase):
         self.assertIn(self.path("rec", "stream.jpg"), self.known_files())
 
     def test_a_copy_that_outlasts_the_wait_is_found_once_it_is_written(self):
-        photo = Photo.objects.get(files__path=self.deleted)
         os.makedirs(self.path("sorted"))
         shutil.move(self.deleted, self.path("sorted", "b.jpg"))
         settled = library_check._unsettled
@@ -217,12 +223,11 @@ class DeletedFilesTest(DeletedFilesCase):
 
         with patch.object(library_check, "_unsettled", copying):
             self.check(folders=[self.path("trip"), self.path("sorted")], rounds=6)
-        self.assertEqual(self.missing(), [self.deleted])
+        self.assert_deleted(self.deleted)
         self.work()
 
         self.assertEqual(self.missing(), [])
-        photo.refresh_from_db()
-        self.assertEqual(photo.main_file.path, copied)
+        self.assertIn(copied, self.known_files())
 
     def test_checks_that_wait_for_a_file_being_written_do_not_add_up(self):
         os.remove(self.deleted)
@@ -345,7 +350,7 @@ class NothingIsMarkedTest(DeletedFilesCase):
 
         LongRunningJob.objects.running().delete()
         self.work()
-        self.assertEqual(self.missing(), [self.deleted])
+        self.assert_deleted(self.deleted)
 
     def test_while_a_scan_has_come_and_gone_meanwhile(self):
         os.remove(self.deleted)
@@ -367,7 +372,7 @@ class NothingIsMarkedTest(DeletedFilesCase):
         self.assertEqual(self.missing(), [])
 
         self.work()
-        self.assertEqual(self.missing(), [self.deleted])
+        self.assert_deleted(self.deleted)
 
 
 def link_folder(target, link):
@@ -400,14 +405,15 @@ class LinkedFolderTest(DeletedFilesCase):
         self.check()
         self.check(folders=[self.path("usb")])
 
-        self.assertEqual(self.missing(), [self.deleted])
+        self.assert_deleted(self.deleted)
+        self.assertIn(self.path("usb", "d.jpg"), self.known_files())
 
-    def test_its_photos_are_marked_once_the_link_is_gone(self):
+    def test_its_photos_are_deleted_once_the_link_is_gone(self):
         unlink_folder(self.path("usb"))
 
         self.check()
 
-        self.assertEqual(self.missing(), [self.path("usb", "d.jpg")])
+        self.assert_deleted(self.path("usb", "d.jpg"))
 
 
 class SharesTest(DeletedFilesCase):

@@ -12,7 +12,9 @@ from django.db.models import Q
 from api.accounts.user_locks import lock_users
 from api.directory_watcher.library_survey import LibrarySurvey
 from api.directory_watcher.removed_paths import detach_removed, plan_removal
+from api.directory_watcher.scan_jobs import _bulk_delete_photos
 from api.models import File, LongRunningJob, Photo, User
+from api.photos.files import delete_unreferenced_files
 from api.photos.paths import folder_path_q, is_valid_path
 
 logger = logging.getLogger(__name__)
@@ -101,7 +103,19 @@ def mark_missing(user: User, paths: Sequence[str], began: datetime) -> Marked:
             lock_users([user.pk])
             if _busy_since(user, began):
                 return Marked.LATER
+            file_ids = {
+                file.pk
+                for photo, gone in plan.gone.values()
+                for file in (*photo.files.all(), *gone)
+            }
+            file_ids.update(
+                photo.main_file_id
+                for photo, _gone in plan.gone.values()
+                if photo.main_file_id
+            )
             marked += detach_removed(plan)
+            _bulk_delete_photos(list(plan.gone), user)
+            delete_unreferenced_files(file_ids)
     if marked:
-        logger.info("Marked %d deleted files missing", marked)
+        logger.info("Marked %d deleted files missing and are detached", marked)
     return outcome
