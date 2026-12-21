@@ -11,11 +11,14 @@ from typing import TYPE_CHECKING
 from librephotos.app_texts import Text
 
 if TYPE_CHECKING:
+    import pillow_heif
     import pystray
     from PIL import Image
 
     from librephotos.autostart import Autostart
     from librephotos.macos_app import MainThread, Termination
+
+    pillow_heif.register_heif_opener()
 
 APP_NAME = "LibrePhotos"
 MENU_OPEN = Text("menu.open")
@@ -33,7 +36,10 @@ _GONE_TIMEOUT_SECONDS = 2.0
 
 
 def tray_image(candidates: tuple[str, ...]) -> Image.Image:
+    import pillow_heif
     from PIL import Image
+
+    pillow_heif.register_heif_opener()
 
     for candidate in candidates:
         if os.path.exists(candidate):

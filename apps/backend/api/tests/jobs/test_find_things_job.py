@@ -1,6 +1,6 @@
 """Find things again (#2765): the Things job over every photo, and its endpoint.
 
-``generate_tags`` covers the photos without OpenCLIP tags; with ``full_scan``
+``generate_tags`` covers the photos without generated Things; with ``full_scan``
 every photo with a big thumbnail, and each per-photo task replaces the tags
 it finds (``force``). ``POST /api/find-things/`` starts it for the requester.
 """
@@ -22,7 +22,6 @@ from api.directory_watcher.utils import item_key
 from api.jobs.queue import JobStep
 from api.models import LongRunningJob
 from api.runtime.ml_models import download_models
-from api.search.semantic import OPENCLIP
 from api.tests.queue_recorder import QueueRecorder
 from api.tests.utils import (
     api_error,
@@ -38,7 +37,7 @@ class PhotosToTagTest(TestCase):
         self.user = create_test_user()
         self.untagged = create_test_photo(owner=self.user)
         self.tagged = create_test_photo(
-            owner=self.user, captions_json={OPENCLIP: {"tags": ["beach"]}}
+            owner=self.user, captions_json={"im2txt_tag": "beach"}
         )
         self.no_thumbnail = create_test_photo(owner=self.user, thumbnail_big="")
         create_test_photo(owner=create_test_user())
@@ -54,14 +53,13 @@ class PhotosToTagTest(TestCase):
         )
 
 
-@patch("api.directory_watcher.processing_jobs.search_model_exists", new=lambda: True)
 class GenerateTagsFullScanTest(TestCase):
     def setUp(self):
         self.user = create_test_user()
         self.job_id = uuid.uuid4()
         self.untagged = create_test_photo(owner=self.user)
         self.tagged = create_test_photo(
-            owner=self.user, captions_json={OPENCLIP: {"tags": ["beach"]}}
+            owner=self.user, captions_json={"im2txt_tag": "beach"}
         )
 
     def _queued(self, **kwargs):

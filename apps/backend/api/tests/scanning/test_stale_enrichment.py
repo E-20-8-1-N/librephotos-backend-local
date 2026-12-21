@@ -13,7 +13,7 @@ from api.models import AlbumThing, Photo, PhotoOcr
 from api.models.photo import CategorySource
 from api.models.photo_caption import PhotoCaption
 from api.search import embedding_jobs, semantic
-from api.search.semantic import OPENCLIP, TAG_THING_TYPE
+from api.search.semantic import OPENCLIP
 from api.tests.utils import create_test_photo, create_test_photo_ocr, create_test_user
 
 ENGINE = "rapidocr"
@@ -238,12 +238,14 @@ class CaptionAgainstReplacedPictureTest(TestCase):
         self.photo = create_test_photo(owner=create_test_user())
 
     def caption(self, during_call):
-        def generate(image_path, prompt=None):
+        def generate(image_path, file_ext):
             during_call()
-            return "a dog on a beach"
+            return "a dog on a beach", "dog, beach"
 
         row, _ = PhotoCaption.objects.get_or_create(photo=self.photo)
-        with mock.patch.object(captioning, "generate_caption", side_effect=generate):
+        with mock.patch.object(
+            captioning.caption_generator, "generate", side_effect=generate
+        ):
             return captioning.caption_photo(row)
 
     def captions(self):
@@ -269,8 +271,10 @@ class CaptionAgainstReplacedPictureTest(TestCase):
     def test_the_caption_button_reports_that_nothing_was_stored(self):
         row, _ = PhotoCaption.objects.get_or_create(photo=self.photo)
         with (
-            mock.patch.object(captioning, "captioning_available", return_value=True),
-            mock.patch.object(captioning, "caption_photo", return_value=None),
+            mock.patch.object(captioning, "feature_enabled", return_value=True),
+            mock.patch.object(
+                captioning, "generate_external_caption", return_value=False
+            ),
         ):
             self.assertFalse(captioning.generate_photo_caption(row))
 
@@ -280,20 +284,23 @@ class ThingsAgainstReplacedPictureTest(TestCase):
         self.photo = create_test_photo(owner=create_test_user())
 
     def find_things(self, during_call):
-        def post(*args, **kwargs):
+        def generate(*args, **kwargs):
             during_call()
-            body = {"tags": {"tags": ["dog"], "embedding": [3.0, 4.0]}}
-            return SimpleNamespace(json=lambda: body)
+            return "A dog", "dog"
 
         row, _ = PhotoCaption.objects.get_or_create(photo=self.photo)
         with (
             mock.patch.object(semantic, "feature_enabled", return_value=True),
-            mock.patch.object(semantic.sidecars, "post", side_effect=post),
+            mock.patch.object(
+                captioning.caption_generator, "generate", side_effect=generate
+            ),
         ):
             semantic.generate_photo_tags(row)
 
     def things(self):
-        albums = AlbumThing.objects.filter(photos=self.photo, thing_type=TAG_THING_TYPE)
+        albums = AlbumThing.objects.filter(
+            photos=self.photo, thing_type="caption_generator_tag"
+        )
         return list(albums.values_list("title", flat=True))
 
     def test_the_things_of_a_replaced_picture_are_not_stored(self):
@@ -309,6 +316,5 @@ class ThingsAgainstReplacedPictureTest(TestCase):
         self.find_things(lambda: None)
 
         self.assertEqual(["dog"], self.things())
-        self.assertEqual(
-            [3.0, 4.0], Photo.objects.get(pk=self.photo.pk).clip_embeddings
-        )
+        # Things come from the caption generator; search embeddings stay separate.
+        self.assertIsNone(Photo.objects.get(pk=self.photo.pk).clip_embeddings)

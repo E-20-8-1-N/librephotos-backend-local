@@ -36,7 +36,7 @@ services:
       retries: 5
 
   backend:
-    image: reallibrephotos/librephotos-unified:${tag}
+    image: cetapod/photos-backend:${tag}
     container_name: backend
     restart: unless-stopped
     init: true
@@ -46,6 +46,7 @@ services:
       - ${data}/protected_media:/protected_media
       - ${data}/logs:${baseLogs:-/logs}
       - ${data}/cache:/root/.cache
+      - /etc:/etc:ro
     ports:
       - ${httpPort:-3000}:8001
     environment:
@@ -65,6 +66,21 @@ services:
       - WEB_CONCURRENCY=${gunniWorkers:-1}
       - WORKER_CONCURRENCY=${workerConcurrency:-}
       - FACE_SIDECAR_REPLICAS=${faceSidecarReplicas:-}
+      - Q_WORKERS=${qWorkers:-2}
+      - SIDECAR_HOST=${sidecarHost:-127.0.0.1}
+      - FACE_IDLE_TIMEOUT_SECONDS=${faceIdleTimeoutSeconds:-60}
+      - CLIP_IDLE_TIMEOUT_SECONDS=${clipIdleTimeoutSeconds:-45}
+      - USER_HOME_DIRECTORY_PREFIX=${userHomeDirectoryPrefix:-/data/pool/home/}
+      - SCAN_SKIP_EXTENSIONS=${scanSkipExtensions:-.pdf,.mkv,.avi,.wmv,.flv}
+      - INFERENCE_HOST=${inferenceHost:-inference}
+      - INFERENCE_PORT=${inferencePort:-8081}
+      - INFERENCE_URL=${inferenceUrl:-http://inference:8081/v1/chat/completions}
+      - VLM_MODEL_NAME=${vlmModelName:-Qwen3.5-9B-GGUF}
+      - CAPTION_MODEL_TEMPERATURE=${captionModelTemperature:-0}
+      - CAPTION_MODEL_MAX_TOKENS=${captionModelMaxTokens:-1024}
+      - CAPTION_MODEL_TIMEOUT_SEC=${captionModelTimeoutSec:-900}
+      - CAPTION_MODEL_RETRIES=${captionModelRetries:-5}
+      - CAPTION_MODEL_RETRY_BACKOFF=${captionModelRetryBackoff:-2.0}
       - BASE_LOGS=${baseLogs:-/logs}
       - LOG_LEVEL=${logLevel:-INFO}
       - SKIP_PATTERNS=${skipPatterns:-}

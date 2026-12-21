@@ -35,7 +35,6 @@ from api.runtime.features import (
     site_setting_key,
 )
 from api.runtime.ml_models import (
-    captioning_model_selected,
     do_all_models_exist,
     feature_model_ready,
     latest_model_download,
@@ -58,6 +57,7 @@ SETTING_KEYS = (
     "ALLOW_REGISTRATION",
     "ALLOW_UPLOAD",
     "SKIP_PATTERNS",
+    "SCAN_SKIP_EXTENSIONS",
     "MAP_API_PROVIDER",
     "MAP_API_KEY",
     "MAP_TILE_PROVIDER",
@@ -116,11 +116,7 @@ def _captioning_available(config: dict[str, Any]) -> bool:
     captions can be generated (#2211).
     """
     feature: Feature = "IMAGE_CAPTIONING"
-    return (
-        not feature_locked(feature)
-        and bool(config[site_setting_key(feature)])
-        and captioning_model_selected(config["CAPTIONING_MODEL"])
-    )
+    return not feature_locked(feature) and bool(config[site_setting_key(feature)])
 
 
 def _things_available(config: dict[str, Any]) -> bool:
@@ -184,6 +180,7 @@ class SiteSettingsView(APIView):
         out["demo_username"] = settings.DEMO_USERNAME
         out["demo_password"] = settings.DEMO_PASSWORD
         out["skip_patterns"] = config["SKIP_PATTERNS"]
+        out["scan_skip_extensions"] = config["SCAN_SKIP_EXTENSIONS"]
         out["heavyweight_process"] = 0
         out["map_api_provider"] = config["MAP_API_PROVIDER"]
         # This GET is anonymous (the login page reads it), but the key is the

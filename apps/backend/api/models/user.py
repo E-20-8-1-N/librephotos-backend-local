@@ -95,7 +95,7 @@ class User(AbstractUser):
     confidence = models.FloatField(default=0.1, db_index=True)
     confidence_person = models.FloatField(default=0.9)
     image_scale = models.FloatField(default=1)
-    semantic_search_topk = models.IntegerField(default=100)
+    semantic_search_topk = models.IntegerField(default=0)
     avatar = models.ImageField(upload_to="avatars", null=True, blank=True)
     transcode_videos = models.BooleanField(default=False)
     nextcloud_server_address = models.CharField(max_length=200, default="", blank=True)
@@ -127,7 +127,7 @@ class User(AbstractUser):
         SIDECAR_FILE = "SIDECAR_FILE"
 
     save_metadata_to_disk = models.TextField(
-        choices=SaveMetadata.choices, default=SaveMetadata.OFF
+        choices=SaveMetadata.choices, default=SaveMetadata.MEDIA_FILE
     )
     save_face_tags_to_disk = models.BooleanField(default=False)
     llm_settings = models.JSONField(default=get_default_llm_settings)

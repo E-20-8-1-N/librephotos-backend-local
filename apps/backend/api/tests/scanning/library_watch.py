@@ -38,9 +38,6 @@ class WatchedLibraryCase(RealExifToolTestCase):
             override_config(LIBRARY_WATCH=True),
             patch.object(scan_jobs, "_queue_followup_jobs"),
             patch.object(scan_jobs.db.connections, "close_all"),
-            patch.object(
-                library_check, "missing_models_prerequisites", return_value=[]
-            ),
             patch.object(library_check, "QUIET_SECONDS", 0.0),
         ):
             patcher.enable() if hasattr(patcher, "enable") else patcher.start()

@@ -2,16 +2,24 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime
-from typing import NamedTuple
+from functools import partial
+from pathlib import Path
+from typing import Literal, NamedTuple
 from uuid import UUID
 
+from django import db
+from django.conf import settings
+from django.core.files import locks
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from api.drf.exceptions import JobAlreadyRunning, QueueBusy
+from api.drf.exceptions import JobAlreadyRunning, QueueBusy, ServiceUnavailable
 from api.jobs import store
 from api.jobs.payload import Queueable
 from api.models.long_running_job import LongRunningJob
@@ -43,6 +51,32 @@ class JobStep(NamedTuple):
     func: TaskFunc
     args: tuple[Queueable, ...] = ()
     kwargs: Mapping[str, Queueable] | None = None
+
+
+@contextmanager
+def caption_inference_slot(check_cancelled: Callable[[], None]) -> Iterator[None]:
+    """Run one caption request at a time across web and Django-Q processes.
+
+    The OS releases the lock when a worker exits, including on a crash. Never
+    unlink the file: waiters must keep locking the same inode. No database
+    transaction stays open while a worker waits or inference runs.
+    """
+    path = Path(settings.MEDIA_ROOT) / ".caption-inference.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        deadline = time.monotonic() + settings.CAPTION_MODEL_TIMEOUT_SEC
+        while not locks.lock(handle, locks.LOCK_EX | locks.LOCK_NB):
+            check_cancelled()
+            if time.monotonic() >= deadline:
+                raise ServiceUnavailable(
+                    "Caption inference is busy", code="caption_inference_busy"
+                )
+            time.sleep(0.1)
+        try:
+            check_cancelled()
+            yield
+        finally:
+            locks.unlock(handle)
 
 
 def _check_call(step: JobStep) -> None:
@@ -144,6 +178,64 @@ def _add_in_order(
         )
 
 
+Dispatch = Literal["thread", "inline"]
+
+
+def _run_inline(
+    prerequisites: Sequence[Task],
+    steps: Sequence[JobStep],
+    jobs: Sequence[LongRunningJob],
+    dispatch: Dispatch,
+) -> None:
+    try:
+        for prerequisite in prerequisites:
+            prerequisite.func(*prerequisite.args, **(prerequisite.kwargs or {}))
+        for step, job in zip(steps, jobs, strict=True):
+            if not LongRunningJob.objects.filter(pk=job.pk, cancelled=True).exists():
+                step.func(*step.args, job_id=job.job_id, **(step.kwargs or {}))
+    except Exception as error:
+        logger.exception("Immediate job orchestration failed")
+        for job in jobs:
+            job.fail(error=error)
+        if dispatch == "inline":
+            raise
+    finally:
+        if dispatch == "thread":
+            db.connections.close_all()
+
+
+def _run_now(
+    prerequisites: Sequence[Task],
+    steps: Sequence[JobStep],
+    jobs: Sequence[LongRunningJob],
+    dispatch: Dispatch,
+) -> None:
+    run = partial(_run_inline, prerequisites, steps, jobs, dispatch)
+    if dispatch == "inline":
+        run()
+        return
+    threading.Thread(target=run, name=f"job-{jobs[0].job_id}", daemon=True).start()
+
+
+def _check_steps(steps: Sequence[JobStep]) -> None:
+    if not steps:
+        raise ValueError("enqueue_chain needs at least one step")
+    for step in steps:
+        _check_call(step)
+
+
+def _create_chain_jobs(
+    user: User, steps: Sequence[JobStep], exclusive: bool
+) -> list[LongRunningJob]:
+    job_types = [step.job_type for step in steps]
+    _lock_starts(user, job_types)
+    if exclusive:
+        _refuse_running(user, job_types)
+    return [
+        LongRunningJob.create_job(user=user, job_type=step.job_type) for step in steps
+    ]
+
+
 def enqueue_chain(
     user: User,
     steps: Sequence[JobStep],
@@ -167,6 +259,21 @@ def enqueue_chain(
             for step in steps
         ]
         _add_in_order(user, prerequisites, steps, jobs, continue_on_error)
+    return jobs
+
+
+def run_chain_now(
+    user: User,
+    steps: Sequence[JobStep],
+    *,
+    prerequisites: Sequence[Task] = (),
+    exclusive: bool = True,
+    dispatch: Dispatch = "thread",
+) -> list[LongRunningJob]:
+    _check_steps(steps)
+    with transaction.atomic():
+        jobs = _create_chain_jobs(user, steps, exclusive)
+        transaction.on_commit(partial(_run_now, prerequisites, steps, jobs, dispatch))
     return jobs
 
 

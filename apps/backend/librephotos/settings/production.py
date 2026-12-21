@@ -23,6 +23,21 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE_LOGS = env_str("BASE_LOGS", "/logs/")
 BASE_DATA = env_str("BASE_DATA", "/")
 PHOTOS = env_str("PHOTOS", os.path.join(BASE_DATA, "data"))
+USER_HOME_DIRECTORY_PREFIX = env_str("USER_HOME_DIRECTORY_PREFIX", "/data/pool/home/")
+INFERENCE_HOST = env_str("INFERENCE_HOST", "inference")
+INFERENCE_PORT = env_int("INFERENCE_PORT", 8081)
+INFERENCE_URL = env_str(
+    "INFERENCE_URL", f"http://{INFERENCE_HOST}:{INFERENCE_PORT}/v1/chat/completions"
+)
+VLM_MODEL_NAME = env_str("VLM_MODEL_NAME", "Qwen3.5-9B-GGUF")
+CAPTION_MODEL_TEMPERATURE = env_float("CAPTION_MODEL_TEMPERATURE", 0)
+CAPTION_MODEL_MAX_TOKENS = max(1, env_int("CAPTION_MODEL_MAX_TOKENS", 1024))
+CAPTION_MODEL_TIMEOUT_SEC = max(1, env_int("CAPTION_MODEL_TIMEOUT_SEC", 900))
+CAPTION_MODEL_RETRIES = max(0, env_int("CAPTION_MODEL_RETRIES", 5))
+CAPTION_MODEL_RETRY_BACKOFF = max(0.1, env_float("CAPTION_MODEL_RETRY_BACKOFF", 2.0))
+FACE_IDLE_TIMEOUT_SECONDS = env_int("FACE_IDLE_TIMEOUT_SECONDS", 60)
+CLIP_IDLE_TIMEOUT_SECONDS = env_int("CLIP_IDLE_TIMEOUT_SECONDS", 45)
+
 STATIC_URL = "/api/static/"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = protected_media_root(BASE_DATA)
@@ -200,7 +215,7 @@ ERROR_REPORTING_MAINTAINERS_DSN = env_str(
 ERROR_REPORTING_CAPTURE = True
 
 SIMPLE_JWT = {
-    "ACCESS_TOKEN_LIFETIME": datetime.timedelta(minutes=5),
+    "ACCESS_TOKEN_LIFETIME": datetime.timedelta(minutes=60),
     "REFRESH_TOKEN_LIFETIME": datetime.timedelta(days=env_int("REFRESH_TOKEN_DAYS", 7)),
 }
 # How long a "Remember me" sign-in lasts: its refresh token and its persistent
@@ -236,6 +251,7 @@ INSTALLED_APPS = [
     # only under DEBUG (librephotos/urls.py); the app has no models or
     # middleware, so a deployment only pays for the import.
     "drf_spectacular",
+    "django_pam",
     # OIDC / SSO via django-allauth. The generic openid_connect provider handles
     # any standards-compliant IdP (Keycloak, Authentik, Authelia, Zitadel, Google,
     # Azure, ...). Provider credentials live in the DB (admin-editable SocialApp),
@@ -247,10 +263,16 @@ INSTALLED_APPS = [
     "allauth.socialaccount.providers.openid_connect",
 ]
 
+PAM_USERS = {
+    "is_active": True,
+    "is_staff": True,
+    "is_superuser": True,
+}
+
 SITE_ID = 1
 
 _WORKER_CONCURRENCY = env_int("WORKER_CONCURRENCY", None)
-TASK_WORKERS = _WORKER_CONCURRENCY or None
+TASK_WORKERS: int | None = _WORKER_CONCURRENCY or max(1, env_int("Q_WORKERS", 2))
 TASK_WORKER_RECYCLE_RSS_MB = 600
 TASK_WORKER_MEMORY_LIMIT_MB = 1500
 TASK_WORKER_IDLE_EXIT_SECONDS = 30.0
@@ -341,10 +363,7 @@ CONSTANCE_ADDITIONAL_FIELDS = {
         "django.forms.fields.ChoiceField",
         {
             "widget": "django.forms.Select",
-            "choices": (
-                ("none", "None"),
-                ("lfm2_vl_450m", "LFM2.5-VL (default)"),
-            ),
+            "choices": (("none", "None"),),
         },
     ],
     "ocr_model": [
@@ -407,6 +426,11 @@ CONSTANCE_CONFIG = {
     "SKIP_PATTERNS": (
         env_str("SKIP_PATTERNS", ""),
         "Comma delimited list of patterns to ignore (e.g. '@eaDir,#recycle' for synology devices)",
+        str,
+    ),
+    "SCAN_SKIP_EXTENSIONS": (
+        env_str("SCAN_SKIP_EXTENSIONS", ".pdf,.mkv,.avi,.wmv,.flv"),
+        "Comma delimited list of file extensions to exclude from scanning",
         str,
     ),
     "SCAN_MISSING_MAX_FRACTION": (
@@ -612,19 +636,19 @@ CONSTANCE_CONFIG = {
         "map_tile_provider",
     ),
     "CAPTIONING_MODEL": (
-        "lfm2_vl_450m",
+        "None",
         "Captioning model",
         "captioning_model",
     ),
     "OCR_MODEL": (
-        "None",
+        "ppocrv6_medium",
         "OCR model. OCR extracts ALL readable text from photos into the database"
         " as plaintext (including documents, receipts, IDs) — leave None if you do"
         " not want that.",
         "ocr_model",
     ),
     "FACE_RECOGNITION_MODEL": (
-        "buffalo_sc",
+        "buffalo_l",
         "Face recognition model",
         "face_recognition_model",
     ),
@@ -719,7 +743,7 @@ CORS_ALLOW_HEADERS = (
 CORS_EXPOSE_HEADERS = ("x-media-error",)
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOWED_ORIGINS = ["http://localhost:3000"]
+CORS_ALLOWED_ORIGINS = ["http://localhost:3000", f"http://{BACKEND_HOST}:3000"]
 
 DEFAULT_THROTTLE_RATES: dict[str, str] = {
     "password_reset": env_str("PASSWORD_RESET_THROTTLE_RATE", "5/hour"),
@@ -834,8 +858,11 @@ MIDDLEWARE = [
     "allauth.account.middleware.AccountMiddleware",
 ]
 
+
 AUTHENTICATION_BACKENDS = [
     "django.contrib.auth.backends.ModelBackend",
+    # "django_pam.auth.backends.PAMBackend",
+    "api.accounts.pam.PAMBackend",
     "api.accounts.sign_in_backend.AnyCaseUsernameBackend",
 ]
 
@@ -919,6 +946,7 @@ USE_TZ = True
 # comma-separated list (each with its scheme, e.g. https://photos.example.com).
 CSRF_TRUSTED_ORIGINS = [
     "http://localhost:3000",
+    f"http://{BACKEND_HOST}:3000",
     *env_list("CSRF_TRUSTED_ORIGINS"),
 ]
 
@@ -1000,3 +1028,5 @@ SOCIALACCOUNT_STORE_TOKENS = False
 # username/password login is our own simplejwt endpoint and is untouched, so
 # hybrid login still works as the maintainer asked.
 SOCIALACCOUNT_ONLY = True
+
+MOBILE_SSO_REDIRECTS = env_list("MOBILE_SSO_REDIRECTS", ["librephotos://"])

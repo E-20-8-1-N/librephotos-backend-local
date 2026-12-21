@@ -34,8 +34,7 @@ from api.tests.utils import (
     queued_pieces,
 )
 
-GENERATE_CAPTION = "api.classification.captioning.generate_caption"
-MODEL_EXISTS = "api.directory_watcher.processing_jobs.captioning_model_exists"
+GENERATE_CAPTION = "api.classification.caption_generator.generate"
 
 
 def _running_job(user, target=1):
@@ -92,7 +91,6 @@ class PhotosToCaptionTest(TestCase):
                 self.assertEqual(list(photos_to_caption(self.user, full_scan)), [mine])
 
 
-@patch(MODEL_EXISTS, return_value=True)
 class GenerateCaptionsTest(TestCase):
     def setUp(self):
         self.user = create_test_user()
@@ -104,7 +102,7 @@ class GenerateCaptionsTest(TestCase):
         job.refresh_from_db()
         return job, enqueue
 
-    def test_queues_one_task_per_photo_by_id(self, _exists):
+    def test_queues_one_task_per_photo_by_id(self):
         photo = create_test_photo(owner=self.user)
         create_test_photo(owner=self.user, captions_json={"im2txt": "a cat"})
 
@@ -114,7 +112,7 @@ class GenerateCaptionsTest(TestCase):
         self.assertEqual(job.progress_target, 1)
         self.assertFalse(job.finished)
 
-    def test_full_scan_queues_the_captioned_photos_too(self, _exists):
+    def test_full_scan_queues_the_captioned_photos_too(self):
         create_test_photo(owner=self.user)
         create_test_photo(owner=self.user, captions_json={"im2txt": "a cat"})
 
@@ -123,15 +121,15 @@ class GenerateCaptionsTest(TestCase):
         self.assertEqual(enqueue.call_count, 2)
         self.assertEqual(job.progress_target, 2)
 
-    def test_nothing_to_caption_completes_the_job(self, _exists):
+    def test_nothing_to_caption_completes_the_job(self):
         job, enqueue = self._run()
 
         enqueue.assert_not_called()
         self.assertTrue(job.finished)
         self.assertFalse(job.failed)
 
-    @override_config(CAPTIONING_MODEL="None")
-    def test_captioning_turned_off_while_queued_completes_without_work(self, _exists):
+    @override_config(IMAGE_CAPTIONING_ENABLED=False)
+    def test_captioning_turned_off_while_queued_completes_without_work(self):
         create_test_photo(owner=self.user)
 
         job, enqueue = self._run()
@@ -141,17 +139,17 @@ class GenerateCaptionsTest(TestCase):
         self.assertFalse(job.failed)
         self.assertEqual(job.progress_target, 0)
 
-    def test_a_missing_model_fails_the_job(self, exists):
-        exists.return_value = False
+    @override_config(CAPTIONING_MODEL="None")
+    def test_a_legacy_none_model_still_queues_external_captioning(self):
         create_test_photo(owner=self.user)
 
         job, enqueue = self._run()
 
-        enqueue.assert_not_called()
-        self.assertTrue(job.failed)
-        self.assertIn("captioning model", job.result["error"])
+        enqueue.assert_called_once()
+        self.assertFalse(job.failed)
+        self.assertEqual(1, job.progress_target)
 
-    def test_cancelling_while_it_queues_leaves_nothing_queued(self, _exists):
+    def test_cancelling_while_it_queues_leaves_nothing_queued(self):
         for _ in range(3):
             create_test_photo(owner=self.user)
         job = create_test_job(self.user, LongRunningJob.JOB_GENERATE_CAPTIONS)
@@ -161,7 +159,7 @@ class GenerateCaptionsTest(TestCase):
 
         self.assertFalse(QueuedTask.objects.exists())
 
-    def test_an_error_fails_the_job(self, _exists):
+    def test_an_error_fails_the_job(self):
         create_test_photo(owner=self.user)
         with patch.object(
             processing_jobs, "photos_to_caption", side_effect=RuntimeError("boom")
@@ -181,7 +179,9 @@ class GenerateCaptionJobTest(TestCase):
         )
         job = _running_job(self.user)
 
-        with patch(GENERATE_CAPTION, return_value="<start> A woman by a lake <end>"):
+        with patch(
+            GENERATE_CAPTION, return_value=("<start> A woman by a lake <end>", "lake")
+        ):
             generate_caption_job(photo.pk, job.job_id)
 
         captions = PhotoCaption.objects.get(photo=photo).captions_json
@@ -195,7 +195,7 @@ class GenerateCaptionJobTest(TestCase):
         photo = create_test_photo(owner=self.user)
         job = _running_job(self.user)
 
-        with patch(GENERATE_CAPTION, return_value="A cat"):
+        with patch(GENERATE_CAPTION, return_value=("A cat", "cat")):
             generate_caption_job(photo.pk, job.job_id)
 
         self.assertEqual(
