@@ -391,10 +391,10 @@ CONSTANCE_ADDITIONAL_FIELDS = {
             # selector labels them (SiteSettings.tsx). There is no "none" entry:
             # face recognition cannot be turned off from here.
             "choices": (
+                ("buffalo_l", "buffalo_l (most accurate)"),
                 ("buffalo_sc", "buffalo_sc (lightweight, default)"),
                 ("buffalo_s", "buffalo_s"),
                 ("buffalo_m", "buffalo_m"),
-                ("buffalo_l", "buffalo_l (most accurate)"),
                 ("antelopev2", "antelopev2"),
             ),
         },
