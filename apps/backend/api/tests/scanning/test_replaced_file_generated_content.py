@@ -15,8 +15,6 @@ from api.directory_watcher import file_handlers
 from api.directory_watcher.processing_jobs import (
     OCR_MAX_FAILURES,
     generate_ocr,
-    photos_to_caption,
-    photos_to_tag,
 )
 from api.models import Photo
 from api.models.album_thing import AlbumThing
@@ -181,17 +179,9 @@ class ClearedPhotoIsSelectedAgainTest(GeneratedContentFixture):
         _write_image(self.path, 1)
         self.photo = self._generate(self._index())
         # Earlier runs of the jobs covered the photo as it was.
-        self.assertFalse(photos_to_tag(self.user, False).exists())
-        self.assertFalse(photos_to_caption(self.user, False).exists())
         self.assertFalse(photos_missing_clip_embeddings(self.user).exists())
         _write_image(self.path, 2)
         self._scan()
-
-    def test_the_things_job_selects_it(self):
-        self.assertTrue(photos_to_tag(self.user, False).filter(pk=self.photo.pk))
-
-    def test_the_caption_job_selects_it(self):
-        self.assertTrue(photos_to_caption(self.user, False).filter(pk=self.photo.pk))
 
     def test_the_embedding_job_selects_it(self):
         self.assertTrue(

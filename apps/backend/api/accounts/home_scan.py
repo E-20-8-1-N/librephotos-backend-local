@@ -50,7 +50,6 @@ def start_home_scan(user: User) -> LongRunningJob:
                 (user, False),
                 {
                     "scan_directory": user.scan_directory,
-                    "force_im2txt": True,
                     "inline_image_processing": True,
                 },
             )

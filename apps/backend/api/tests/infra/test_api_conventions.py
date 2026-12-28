@@ -579,6 +579,7 @@ GALLERY_REASON = "the public gallery, when the admin opens it to everyone"
 ANONYMOUS_VIEWS: dict[str, str] = {
     "api.views.scan_triggers.BackendScanPhotosView": "fork system integration: account resolved from its validated home path",
     "api.views.scan_triggers.BackendDeleteMissingPhotosView": "fork system integration: cleanup scoped to the validated home account",
+    "api.views.scan_triggers.BackendSetCaptionView": "Cetapod integration: the caption of the photo at a validated home path",
     "api.views.jobs.QueueAvailabilityView": "fork integration queue status; job details still require the owner or staff",
     "api.views.health.HealthzView": "health probe",
     "api.views.health.HealthzPostgresqlView": "health probe",

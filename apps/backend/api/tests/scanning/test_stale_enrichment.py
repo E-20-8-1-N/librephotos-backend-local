@@ -6,13 +6,12 @@ import numpy as np
 import requests
 from django.test import TestCase
 
-from api.classification import captioning
 from api.directory_watcher import processing_jobs as pj
 from api.directory_watcher.generated_content import discard_generated_content
-from api.models import AlbumThing, Photo, PhotoOcr
+from api.models import Photo, PhotoOcr
 from api.models.photo import CategorySource
 from api.models.photo_caption import PhotoCaption
-from api.search import embedding_jobs, semantic
+from api.search import embedding_jobs
 from api.search.semantic import OPENCLIP
 from api.tests.utils import create_test_photo, create_test_photo_ocr, create_test_user
 
@@ -231,90 +230,3 @@ class OcrAgainstModelSwitchTest(TestCase):
         self.read(response=requests.HTTPError(response=answer))
 
         self.assertEqual(0, Photo.objects.get(pk=self.photo.pk).ocr_failures)
-
-
-class CaptionAgainstReplacedPictureTest(TestCase):
-    def setUp(self):
-        self.photo = create_test_photo(owner=create_test_user())
-
-    def caption(self, during_call):
-        def generate(image_path, file_ext):
-            during_call()
-            return "a dog on a beach", "dog, beach"
-
-        row, _ = PhotoCaption.objects.get_or_create(photo=self.photo)
-        with mock.patch.object(
-            captioning.caption_generator, "generate", side_effect=generate
-        ):
-            return captioning.caption_photo(row)
-
-    def captions(self):
-        return PhotoCaption.objects.get(photo=self.photo).captions_json or {}
-
-    def test_the_caption_of_a_replaced_picture_is_not_stored(self):
-        self.assertIsNone(self.caption(lambda: replace_picture(self.photo)))
-
-        self.assertNotIn("im2txt", self.captions())
-        needing = Photo.objects.filter(pj.needs_caption(), pk=self.photo.pk)
-        self.assertTrue(needing.exists())
-
-    def test_the_caption_of_the_same_picture_is_stored_beside_the_users(self):
-        def user_types():
-            row = PhotoCaption.objects.get(photo=self.photo)
-            row.apply_user_caption("our summer")
-
-        self.assertEqual("a dog on a beach", self.caption(user_types))
-
-        self.assertEqual("a dog on a beach", self.captions()["im2txt"])
-        self.assertEqual("our summer", self.captions()["user_caption"])
-
-    def test_the_caption_button_reports_that_nothing_was_stored(self):
-        row, _ = PhotoCaption.objects.get_or_create(photo=self.photo)
-        with (
-            mock.patch.object(captioning, "feature_enabled", return_value=True),
-            mock.patch.object(
-                captioning, "generate_external_caption", return_value=False
-            ),
-        ):
-            self.assertFalse(captioning.generate_photo_caption(row))
-
-
-class ThingsAgainstReplacedPictureTest(TestCase):
-    def setUp(self):
-        self.photo = create_test_photo(owner=create_test_user())
-
-    def find_things(self, during_call):
-        def generate(*args, **kwargs):
-            during_call()
-            return "A dog", "dog"
-
-        row, _ = PhotoCaption.objects.get_or_create(photo=self.photo)
-        with (
-            mock.patch.object(semantic, "feature_enabled", return_value=True),
-            mock.patch.object(
-                captioning.caption_generator, "generate", side_effect=generate
-            ),
-        ):
-            semantic.generate_photo_tags(row)
-
-    def things(self):
-        albums = AlbumThing.objects.filter(
-            photos=self.photo, thing_type="caption_generator_tag"
-        )
-        return list(albums.values_list("title", flat=True))
-
-    def test_the_things_of_a_replaced_picture_are_not_stored(self):
-        self.find_things(lambda: replace_picture(self.photo))
-
-        self.assertEqual([], self.things())
-        row = Photo.objects.get(pk=self.photo.pk)
-        self.assertIsNone(row.clip_embeddings)
-        needing = Photo.objects.filter(pj.needs_things(), pk=self.photo.pk)
-        self.assertTrue(needing.exists())
-
-    def test_the_things_of_the_same_picture_are_stored(self):
-        self.find_things(lambda: None)
-
-        self.assertEqual(["dog"], self.things())
-        # Things come from the caption generator; search embeddings stay separate.
-        self.assertIsNone(Photo.objects.get(pk=self.photo.pk).clip_embeddings)

@@ -17,7 +17,6 @@ from django import db
 from django.db import transaction
 from django.db.models import F, Model, Q, QuerySet
 
-from api.classification import captioning
 from api.classification.documents import classify_document
 from api.directory_watcher.utils import (
     CANCELLATION_CHECK_INTERVAL,
@@ -52,7 +51,6 @@ from api.models import CountedJobItem, Face, LongRunningJob, Photo, User
 from api.models.album_thing import AlbumThing
 from api.models.long_running_job import JobCancelledError, JobSupersededError
 from api.models.photo import CategorySource
-from api.models.photo_caption import PhotoCaption
 from api.models.photo_ocr import PhotoOcr
 from api.models.task_queue import HEAVY_QUEUE
 from api.photos.loaded_picture import still_the_loaded_picture
@@ -62,7 +60,6 @@ from api.runtime import sidecars
 from api.runtime.features import feature_enabled
 from api.runtime.ml_models import ocr_model_exists
 from api.runtime.planner_stats import refresh_planner_stats
-from api.search import semantic
 from api.search.semantic import TAG_THING_TYPE
 from api.thumbnails import render
 from api.thumbnails.unreadable import undecodable
@@ -320,241 +317,8 @@ def needs_thumbnails() -> Q:
     return Q(removed=False) & THUMBNAIL_NOT_READY
 
 
-def needs_things() -> Q:
-    """Photos that carry no caption Things: what an incremental Things run reads.
-
-    Over one-to-one relations only, so the library processing status can
-    count it in one aggregate with the other stages (#2741).
-    """
-    return (
-        Q(caption_instance__isnull=True)
-        | Q(caption_instance__captions_json__isnull=True)
-        | Q(caption_instance__captions_json__im2txt_tag__isnull=True)
-    )
-
-
-def _untagged_photos(user: User) -> QuerySet[Photo]:
-    """Photos of ``user`` that carry no caption Things."""
-    return Photo.objects.owned_by(user).filter(needs_things())
-
-
-def photos_to_tag(user: User, full_scan: bool) -> QuerySet[Photo]:
-    """The photos of ``user`` the Things job covers (#2765).
-
-    Without ``full_scan`` the photos without generated Things; with it every
-    photo with a big thumbnail (the tagger reads it), tagged or not.
-    """
-    if not full_scan:
-        return _untagged_photos(user)
-    return Photo.objects.owned_by(user).exclude(MISSING_BIG_THUMBNAIL)
-
-
-def generate_tags(user: User, job_id: UUID, full_scan: bool = False) -> None:
-    """
-    Detect the things in the photos of ``user`` with the external container.
-
-    The photos are selected by need, not by when they were added: a photo a
-    cancelled or failed run did not reach is picked up by the next one
-    (#2212), like the search embeddings job does. ``full_scan`` (Detect
-    things again, #2765) tags every photo again; a cancelled full run is not
-    resumed by the next plain one.
-
-    Args:
-        user: The user whose photos to process
-        job_id: Job ID for tracking progress
-        full_scan: Replace the things of photos that have them too
-    """
-    lrj = LongRunningJob.claim(user, LongRunningJob.JOB_GENERATE_TAGS, job_id)
-    if lrj is None:
-        return
-
-    try:
-        photos = photos_to_tag(user, full_scan)
-        photo_ids = _begin_photo_scan(lrj, photos)
-        if not photo_ids:
-            return
-
-        _queue_per_photo_tasks(
-            generate_tag_job,
-            photo_ids,
-            job_id,
-            "Generate tags job cancelled",
-            force=full_scan,
-        )
-
-    except Exception as err:
-        logger.exception("An error occurred: ")
-        lrj.fail(error=err)
-
-
-def generate_tag_job(photo_id: UUID | Photo, job_id: str, force: bool = False) -> None:
-    """
-    Worker task to generate tags for a single photo.
-
-    Args:
-        photo_id: Primary key of the photo to process
-        job_id: Job ID for tracking progress
-        force: Replace the photo's generated Things if it has them
-    """
-    photo = _photo_for_task(photo_id, job_id)
-    if photo is None:
-        return
-    failed = False
-    error = None
-    try:
-        caption_instance, created = PhotoCaption.objects.get_or_create(photo=photo)
-        semantic.generate_photo_tags(caption_instance, force=force)
-    except Exception as err:
-        logger.exception("An error occurred: %s", photo.image_hash)
-        failed = True
-        error_msg = f"Photo {photo.image_hash}: {str(err)}\n{traceback.format_exc()}"
-        error = error_msg
-    _count_photo(job_id, photo.pk, failed, error)
-
-
-def photos_to_caption(user: User, full_scan: bool) -> QuerySet[Photo]:
-    """The photos of ``user`` the caption job covers (#2211).
-
-    Photos with a big thumbnail (the captioner reads it), no videos, nothing
-    in the trash. Without ``full_scan`` only the ones without a generated
-    caption; a caption the user wrote does not count, it is never replaced.
-    """
-    return Photo.objects.owned_by(user).filter(
-        _CAPTIONABLE if full_scan else needs_caption()
-    )
-
-
-# Photos the captioner can read: a big thumbnail, no video, not in the trash.
-_CAPTIONABLE = Q(video=False, in_trashcan=False, removed=False) & ~MISSING_BIG_THUMBNAIL
-
-
-def needs_caption() -> Q:
-    """Photos an incremental caption run reads: captionable, no generated caption."""
-    return _CAPTIONABLE & (
-        Q(caption_instance__isnull=True)
-        | Q(caption_instance__captions_json__isnull=True)
-        | Q(caption_instance__captions_json__im2txt__isnull=True)
-    )
-
-
-def generate_captions(user: User, job_id: UUID, full_scan: bool = False) -> None:
-    """Caption the photos of ``user`` with the captioning sidecar (#2211).
-
-    Like :func:`generate_ocr`, the work fans out to one task per photo that
-    bumps the job's counter, so progress, cancel and the stuck-job check
-    work per photo. Without ``full_scan`` only photos without a generated
-    caption are covered, so a run picks up where a cancelled one stopped.
-    Started by hand only: captioning a library takes hours.
-
-    Args:
-        user: The user whose photos to caption
-        job_id: Job ID for tracking progress
-        full_scan: Caption again the photos that have a generated caption
-    """
-    lrj = LongRunningJob.claim(user, LongRunningJob.JOB_GENERATE_CAPTIONS, job_id)
-    if lrj is None:
-        return
-
-    try:
-        if not captioning.captioning_available():
-            # Turned off while the job waited: nothing to do.
-            lrj.update_progress(current=0, target=0)
-            lrj.complete()
-            return
-
-        photo_ids = _begin_photo_scan(lrj, photos_to_caption(user, full_scan))
-        if not photo_ids:
-            return
-
-        _queue_per_photo_tasks(
-            generate_caption_job, photo_ids, job_id, "Generate captions job cancelled"
-        )
-
-    except Exception as err:
-        logger.exception("An error occurred: ")
-        lrj.fail(error=err)
-
-
-def generate_caption_job(photo_id: UUID | Photo, job_id: str) -> None:
-    """
-    Worker task to caption a single photo.
-
-    A photo is skipped (and counted) when captioning was turned off while
-    the job ran.
-
-    Args:
-        photo_id: Primary key of the photo to process
-        job_id: Job ID for tracking progress
-    """
-    photo = _photo_for_task(photo_id, job_id)
-    if photo is None:
-        return
-    error = None
-    if captioning.captioning_available():
-        try:
-            caption, _ = PhotoCaption.objects.get_or_create(photo=photo)
-            captioning.caption_photo(caption)
-        except Exception as err:
-            error = _record_photo_error(photo, err)
-    _count_photo(job_id, photo.pk, error is not None, error)
-
-
 # Minimum per-block confidence handed to the OCR sidecar (its contract default).
 OCR_MIN_CONFIDENCE = 0.6
-
-
-def generate_im2txt_captions(user: User, job_id: UUID) -> None:
-    """Queue missing captions/Things for database-only generation."""
-    lrj = LongRunningJob.claim(user, LongRunningJob.JOB_GENERATE_IM2TXT, job_id)
-    if lrj is None:
-        return
-    try:
-        if not feature_enabled("IMAGE_CAPTIONING") and not feature_enabled(
-            "SCENE_CLASSIFICATION"
-        ):
-            lrj.update_progress(current=0, target=0)
-            lrj.complete()
-            return
-        needs = Q(caption_instance__isnull=True) | Q(
-            caption_instance__captions_json__isnull=True
-        )
-        if feature_enabled("IMAGE_CAPTIONING"):
-            needs |= Q(caption_instance__captions_json__im2txt__isnull=True) | Q(
-                caption_instance__captions_json__im2txt=""
-            )
-        if feature_enabled("SCENE_CLASSIFICATION"):
-            needs |= Q(caption_instance__captions_json__im2txt_tag__isnull=True)
-        photos = Photo.objects.owned_by(user).filter(needs)
-        photo_ids = _begin_photo_scan(lrj, photos)
-        if photo_ids:
-            _queue_per_photo_tasks(
-                generate_im2txt_job,
-                photo_ids,
-                job_id,
-                "Generate captions job cancelled",
-            )
-    except Exception as error:
-        logger.exception("Could not queue missing captions for job %s", job_id)
-        lrj.fail(error=error)
-
-
-def generate_im2txt_job(photo_id: UUID, job_id: UUID | str) -> None:
-    photo = _photo_for_task(photo_id, job_id)
-    if photo is None:
-        return
-    error = None
-    try:
-        caption, _ = PhotoCaption.objects.get_or_create(photo=photo)
-        if feature_enabled("IMAGE_CAPTIONING") or feature_enabled(
-            "SCENE_CLASSIFICATION"
-        ):
-            if not captioning.generate_external_caption(
-                caption, force=False, job_id=job_id
-            ):
-                raise RuntimeError("No caption or Things were generated")
-    except Exception as failure:
-        error = _record_photo_error(photo, failure)
-    _count_photo(job_id, photo.pk, error is not None, error)
 
 
 def ocr_image_source(photo: Photo) -> str | None:
@@ -647,7 +411,7 @@ def generate_ocr(
     """
     Extract text (OCR) from photos via the OCR sidecar.
 
-    Mirrors :func:`generate_tags`: fans work out to per-photo AsyncTasks that
+    Fans work out to per-photo AsyncTasks that
     each bump the shared job counter.
 
     Args:

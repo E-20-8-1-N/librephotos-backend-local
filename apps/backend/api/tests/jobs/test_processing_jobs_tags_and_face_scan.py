@@ -1,7 +1,6 @@
 """Characterization tests for directory_watcher.processing_jobs (unit 5).
 
-Pins the CURRENT behaviour of ``generate_tags`` and ``scan_faces`` before
-refactoring. These tests deliberately assert what the code does today,
+Pins the CURRENT behaviour of ``scan_faces`` before refactoring. These tests deliberately assert what the code does today,
 including a couple of quirks that are called out in comments.
 """
 
@@ -14,212 +13,17 @@ from django.test import TestCase
 from django.utils import timezone
 
 from api.directory_watcher import processing_jobs
-from api.directory_watcher.processing_jobs import generate_tags, scan_faces
-from api.models import LongRunningJob, Photo, QueuedTask
+from api.directory_watcher.processing_jobs import scan_faces
+from api.models import LongRunningJob, Photo
 from api.tests.queue_recorder import run_queued
 from api.tests.utils import (
-    cancelled_while_queuing,
-    create_test_job,
     create_test_photo,
     create_test_user,
-    queued_pieces,
 )
 
 
 def _job(job_id):
     return LongRunningJob.objects.get(job_id=str(job_id))
-
-
-class GenerateTagsCharacterizationTest(TestCase):
-    """Pin current behaviour of ``generate_tags``."""
-
-    def setUp(self):
-        self.user = create_test_user()
-        self.job_id = uuid.uuid4()
-
-    # ---- happy path -------------------------------------------------
-
-    def test_external_things_do_not_require_the_local_search_model(self):
-        photo = create_test_photo(owner=self.user)
-        with (
-            patch(
-                "api.runtime.ml_models.search_model_exists",
-                return_value=False,
-            ) as model_exists,
-            queued_pieces() as queue,
-        ):
-            generate_tags(self.user, self.job_id)
-
-        queue.assert_called_once()
-        self.assertEqual(photo.pk, queue.call_args.args[1])
-        model_exists.assert_not_called()
-        job = LongRunningJob.objects.get(job_id=self.job_id)
-        self.assertFalse(job.finished or job.failed)
-
-    def test_queues_one_async_task_per_untagged_photo(self):
-        photos = [create_test_photo(owner=self.user) for _ in range(3)]
-
-        with queued_pieces() as async_task:
-            generate_tags(self.user, self.job_id)
-
-        self.assertEqual(async_task.call_count, 3)
-        queued = set()
-        for call in async_task.call_args_list:
-            func, photo_id, job_id = call.args
-            self.assertIs(func, processing_jobs.generate_tag_job)
-            self.assertEqual(job_id, self.job_id)
-            queued.add(photo_id)
-        self.assertEqual(queued, {p.pk for p in photos})
-
-        job = _job(self.job_id)
-        self.assertEqual(job.job_type, LongRunningJob.JOB_GENERATE_TAGS)
-        self.assertEqual(job.progress_target, 3)
-        self.assertEqual(job.progress_current, 0)
-        self.assertIsNotNone(job.started_at)
-        # The dispatching function never completes the job itself; the
-        # worker tasks do that via update_scan_counter().
-        self.assertFalse(job.finished)
-        self.assertFalse(job.failed)
-
-    def test_no_matching_photos_completes_job_with_zero_target(self):
-        with queued_pieces() as async_task:
-            generate_tags(self.user, self.job_id)
-
-        async_task.assert_not_called()
-        job = _job(self.job_id)
-        self.assertEqual(job.progress_target, 0)
-        self.assertEqual(job.progress_current, 0)
-        self.assertTrue(job.finished)
-        self.assertIsNotNone(job.finished_at)
-        self.assertFalse(job.failed)
-
-    def test_photo_already_tagged_with_active_model_is_skipped(self):
-        create_test_photo(owner=self.user, captions_json={"im2txt_tag": ""})
-        pending = create_test_photo(owner=self.user, captions_json={"im2txt": "a cat"})
-
-        with queued_pieces() as async_task:
-            generate_tags(self.user, self.job_id)
-
-        # Only the photo missing the caption-generator key is queued: a caption row
-        # without its tags does not count as tagged.
-        self.assertEqual(async_task.call_count, 1)
-        self.assertEqual(async_task.call_args.args[1], pending.pk)
-        self.assertEqual(_job(self.job_id).progress_target, 1)
-
-    def test_tags_of_an_earlier_tagger_do_not_count(self):
-        """Only caption-generator's key marks a photo as tagged."""
-        earlier = create_test_photo(
-            owner=self.user, captions_json={"an_earlier_tagger": {"tags": ["x"]}}
-        )
-        create_test_photo(owner=self.user, captions_json={"im2txt_tag": ""})
-
-        with queued_pieces() as async_task:
-            generate_tags(self.user, self.job_id)
-
-        self.assertEqual(async_task.call_count, 1)
-        self.assertEqual(async_task.call_args.args[1], earlier.pk)
-
-    def test_other_users_photos_are_not_touched(self):
-        other = create_test_user()
-        create_test_photo(owner=other)
-        mine = create_test_photo(owner=self.user)
-
-        with queued_pieces() as async_task:
-            generate_tags(self.user, self.job_id)
-
-        self.assertEqual(async_task.call_count, 1)
-        self.assertEqual(async_task.call_args.args[1], mine.pk)
-
-    # ---- incremental vs full scan -----------------------------------
-
-    def _previous_tags_run(self, outcome):
-        now = timezone.now()
-        last = LongRunningJob.create_job(
-            user=self.user,
-            job_type=LongRunningJob.JOB_GENERATE_TAGS,
-            start_now=True,
-        )
-        last.started_at = now - timedelta(hours=1)
-        last.save(update_fields=["started_at"])
-        getattr(last, outcome)()
-
-    def _photos_before_and_after_the_previous_run(self):
-        now = timezone.now()
-        old = create_test_photo(owner=self.user)
-        Photo.objects.filter(pk=old.pk).update(added_on=now - timedelta(hours=2))
-        new = create_test_photo(owner=self.user)
-        Photo.objects.filter(pk=new.pk).update(added_on=now)
-        return old, new
-
-    def test_a_photo_a_cancelled_run_left_untagged_is_tagged_next_time(self):
-        """#2212: the cancelled run never reached it."""
-        self._previous_tags_run("cancel")
-        old, new = self._photos_before_and_after_the_previous_run()
-
-        with queued_pieces() as async_task:
-            generate_tags(self.user, self.job_id)
-
-        queued = {call.args[1] for call in async_task.call_args_list}
-        self.assertEqual(queued, {old.pk, new.pk})
-
-    def test_every_untagged_photo_is_selected_after_a_completed_run(self):
-        """Tags select by need: a photo the last run failed on is retried."""
-        self._previous_tags_run("complete")
-        old, new = self._photos_before_and_after_the_previous_run()
-
-        with queued_pieces() as async_task:
-            generate_tags(self.user, self.job_id)
-
-        queued = {call.args[1] for call in async_task.call_args_list}
-        self.assertEqual(queued, {old.pk, new.pk})
-
-    # ---- cancellation / error ---------------------------------------
-
-    def test_a_job_cancelled_while_it_queues_leaves_no_task(self):
-        create_test_photo(owner=self.user)
-        job = create_test_job(
-            self.user, LongRunningJob.JOB_GENERATE_TAGS, job_id=self.job_id
-        )
-
-        with cancelled_while_queuing(job):
-            generate_tags(self.user, self.job_id)
-
-        self.assertFalse(QueuedTask.objects.exists())
-        self.assertTrue(_job(self.job_id).cancelled)
-
-    def test_unexpected_error_marks_job_failed_and_is_swallowed(self):
-        create_test_photo(owner=self.user)
-
-        with (
-            queued_pieces() as async_task,
-            patch.object(
-                processing_jobs.db.connections,
-                "close_all",
-                side_effect=RuntimeError("boom"),
-            ),
-        ):
-            generate_tags(self.user, self.job_id)  # must not raise
-
-        async_task.assert_not_called()
-        job = _job(self.job_id)
-        self.assertTrue(job.failed)
-        self.assertTrue(job.finished)
-        self.assertEqual(job.result, {"status": "failed", "error": "boom"})
-
-    def test_reuses_existing_job_row_for_same_job_id(self):
-        existing = LongRunningJob.create_job(
-            user=self.user,
-            job_type=LongRunningJob.JOB_GENERATE_TAGS,
-            job_id=self.job_id,
-        )
-        with queued_pieces():
-            generate_tags(self.user, self.job_id)
-
-        self.assertEqual(
-            LongRunningJob.objects.filter(job_id=str(self.job_id)).count(), 1
-        )
-        existing.refresh_from_db()
-        self.assertIsNotNone(existing.started_at)
 
 
 def _read_faces(photo):

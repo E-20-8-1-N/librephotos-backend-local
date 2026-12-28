@@ -2,24 +2,19 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 import threading
-import time
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from functools import partial
-from pathlib import Path
 from typing import Literal, NamedTuple
 from uuid import UUID
 
 from django import db
-from django.conf import settings
-from django.core.files import locks
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from api.drf.exceptions import JobAlreadyRunning, QueueBusy, ServiceUnavailable
+from api.drf.exceptions import JobAlreadyRunning, QueueBusy
 from api.jobs import store
 from api.jobs.payload import Queueable
 from api.models.long_running_job import LongRunningJob
@@ -51,32 +46,6 @@ class JobStep(NamedTuple):
     func: TaskFunc
     args: tuple[Queueable, ...] = ()
     kwargs: Mapping[str, Queueable] | None = None
-
-
-@contextmanager
-def caption_inference_slot(check_cancelled: Callable[[], None]) -> Iterator[None]:
-    """Run one caption request at a time across web and Django-Q processes.
-
-    The OS releases the lock when a worker exits, including on a crash. Never
-    unlink the file: waiters must keep locking the same inode. No database
-    transaction stays open while a worker waits or inference runs.
-    """
-    path = Path(settings.MEDIA_ROOT) / ".caption-inference.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as handle:
-        deadline = time.monotonic() + settings.CAPTION_MODEL_TIMEOUT_SEC
-        while not locks.lock(handle, locks.LOCK_EX | locks.LOCK_NB):
-            check_cancelled()
-            if time.monotonic() >= deadline:
-                raise ServiceUnavailable(
-                    "Caption inference is busy", code="caption_inference_busy"
-                )
-            time.sleep(0.1)
-        try:
-            check_cancelled()
-            yield
-        finally:
-            locks.unlock(handle)
 
 
 def _check_call(step: JobStep) -> None:

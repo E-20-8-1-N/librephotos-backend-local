@@ -653,6 +653,7 @@ urlpatterns = [
         r"^api/backenddeletemissingphotos/?$",
         scan_triggers.BackendDeleteMissingPhotosView.as_view(),
     ),
+    path("api/cetapod/caption/", scan_triggers.BackendSetCaptionView.as_view()),
     re_path(r"^api/scanfaces/?$", faces.ScanFacesView.as_view()),
     path("api/scan-files/", scan_triggers.ScanFilesView.as_view()),
     re_path(

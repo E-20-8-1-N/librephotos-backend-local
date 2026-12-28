@@ -16,12 +16,10 @@ from django.db import DatabaseError, OperationalError
 from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient
 
-from api.classification.captioning import generate_photo_caption
 from api.directory_watcher.file_handlers import group_files_into_photo
 from api.directory_watcher.scan_jobs import (
     add_geolocation,
     batch_calculate_clip_embedding,
-    generate_im2txt_captions,
     scan_faces,
     scan_photos,
 )
@@ -29,7 +27,6 @@ from api.faces.classify import cluster_all_faces
 from api.faces.photo_faces import extract_faces
 from api.geocode.geocode import reverse_geocode, search_location
 from api.models import Face, LongRunningJob
-from api.models.photo_caption import PhotoCaption
 from api.photos.media_files import is_valid_media
 from api.runtime import features
 from api.runtime.features import (
@@ -38,7 +35,6 @@ from api.runtime.features import (
     feature_locked,
     forget_site_switches,
 )
-from api.search.semantic import generate_photo_tags
 from api.tests.queue_recorder import QueueRecorder
 from api.tests.utils import (
     ONE_PIXEL_PNG,
@@ -192,90 +188,6 @@ class ReverseGeocodingFeatureFlagTest(TestCase):
 
         self.assertEqual([{"display_name": "Berlin"}], search_location("Berlin"))
         geocode_mock.assert_called_once()
-
-
-class SceneClassificationFeatureFlagTest(TestCase):
-    def setUp(self):
-        self.user = create_test_user()
-        self.photo = create_test_photo(owner=self.user)
-        self.caption = PhotoCaption.objects.create(photo=self.photo)
-
-    @patch(
-        "api.classification.caption_generator.generate", return_value=("A cat", "cat")
-    )
-    def test_tags_are_generated_by_default(self, post_mock):
-
-        generate_photo_tags(self.caption)
-        post_mock.assert_called_once()
-
-    @override_settings(FEATURE_SCENE_CLASSIFICATION=False)
-    @patch("api.classification.caption_generator.generate")
-    def test_tags_skipped_when_disabled(self, post_mock):
-        generate_photo_tags(self.caption)
-        post_mock.assert_not_called()
-
-    @override_config(SCENE_CLASSIFICATION_ENABLED=False)
-    @patch("api.classification.caption_generator.generate")
-    def test_tags_skipped_when_the_site_setting_is_off(self, post_mock):
-        generate_photo_tags(self.caption)
-        post_mock.assert_not_called()
-
-
-class ImageCaptioningFeatureFlagTest(TestCase):
-    def setUp(self):
-        self.client = APIClient()
-        self.user = create_test_user()
-        self.client.force_authenticate(user=self.user)
-        self.photo = create_test_photo(owner=self.user)
-        self.caption = PhotoCaption.objects.create(photo=self.photo)
-
-    @patch(
-        "api.classification.caption_generator.generate", return_value=("A cat", "cat")
-    )
-    def test_captions_are_generated_by_default(self, generate_caption_mock):
-        self.assertTrue(generate_photo_caption(self.caption))
-        generate_caption_mock.assert_called_once()
-
-    @override_settings(FEATURE_IMAGE_CAPTIONING=False)
-    @patch("api.classification.caption_generator.generate")
-    def test_captions_skipped_when_disabled(self, generate_caption_mock):
-        self.assertFalse(generate_photo_caption(self.caption))
-        generate_caption_mock.assert_not_called()
-
-    @override_config(IMAGE_CAPTIONING_ENABLED=False)
-    @patch("api.classification.caption_generator.generate")
-    def test_captions_skipped_when_the_site_setting_is_off(self, generate_caption_mock):
-        self.assertFalse(generate_photo_caption(self.caption))
-        generate_caption_mock.assert_not_called()
-
-    @override_config(IMAGE_CAPTIONING_ENABLED=False)
-    @patch("api.classification.captioning.generate_photo_caption")
-    def test_generate_caption_endpoint_refuses_when_the_site_setting_is_off(
-        self, generate_captions_mock
-    ):
-        response = self.client.post(
-            "/api/photosedit/generateim2txt/",
-            format="json",
-            data={"image_hash": self.photo.image_hash},
-        )
-
-        self.assertEqual(403, response.status_code)
-        generate_captions_mock.assert_not_called()
-
-    @override_settings(FEATURE_IMAGE_CAPTIONING=False)
-    @patch("api.classification.captioning.generate_photo_caption")
-    def test_generate_caption_endpoint_refuses_when_disabled(
-        self, generate_captions_mock
-    ):
-        response = self.client.post(
-            "/api/photosedit/generateim2txt/",
-            format="json",
-            data={"image_hash": self.photo.image_hash},
-        )
-
-        self.assertEqual(403, response.status_code)
-        self.assertEqual("permission_denied", response.json()["errors"][0]["code"])
-        generate_captions_mock.assert_not_called()
 
 
 class FaceDetectionFeatureFlagTest(TestCase):
@@ -470,23 +382,14 @@ class ScanPipelineFeatureFlagTest(TestCase):
     def test_every_job_is_queued_by_default(self):
         queued, chained = self._scan()
 
-        self.assertIn(generate_im2txt_captions, queued)
         self.assertIn(add_geolocation, queued)
         self.assertIn(scan_faces, chained)
-
-    @override_settings(FEATURE_SCENE_CLASSIFICATION=False)
-    def test_tagging_job_is_skipped_when_disabled(self):
-        queued, _ = self._scan()
-
-        self.assertIn(generate_im2txt_captions, queued)
-        self.assertIn(add_geolocation, queued)
 
     @override_settings(FEATURE_REVERSE_GEOCODING=False)
     def test_geolocation_job_is_skipped_when_disabled(self):
         queued, _ = self._scan()
 
         self.assertNotIn(add_geolocation, queued)
-        self.assertIn(generate_im2txt_captions, queued)
 
     @override_settings(FEATURE_FACE_DETECTION=False)
     def test_face_scan_is_skipped_when_disabled(self):
@@ -505,22 +408,9 @@ class ScanPipelineFeatureFlagTest(TestCase):
     def test_the_site_settings_skip_the_same_jobs(self):
         queued, chained = self._scan()
 
-        self.assertNotIn(generate_im2txt_captions, queued)
         self.assertNotIn(add_geolocation, queued)
         self.assertNotIn(scan_faces, chained + queued)
         self.assertIn(batch_calculate_clip_embedding, queued)
-
-    def test_the_tags_job_and_the_embedding_job_agree_on_tagging(self):
-        """One read per scan. A second read that saw tagging switched on would
-        make the embedding job wait for a tags job that was never queued."""
-        with patch(
-            "api.directory_watcher.scan_jobs.semantic_shares_tagger",
-            side_effect=[False, True],
-        ) as tagger_mock:
-            queued, _ = self._scan()
-
-        tagger_mock.assert_called_once()
-        self.assertIn(generate_im2txt_captions, queued)
 
 
 def _save_in_another_process(key: str, value: bool | None) -> None:

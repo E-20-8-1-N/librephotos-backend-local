@@ -89,15 +89,6 @@ class JobStartResponsesTest(DeclaredResponseTestCase):
         trained = self.start("/api/trainfaces/", "post")
         self.assertEqual(2, len(trained["job_ids"]))
 
-    def test_the_caption_job_needs_no_local_model(self) -> None:
-        path = "/api/generate-captions/"
-        with patch(
-            "api.runtime.ml_models.do_all_models_exist", return_value=False
-        ) as models_exist:
-            body = self.start(path, "post")
-        self.assertFalse(body["downloads_model"])
-        models_exist.assert_not_called()
-
     def test_the_rescans_of_chosen_photos_and_files(self) -> None:
         path = os.path.join(self.scan_directory, "a.jpg")
         file = create_test_file(path, self.user, b"rescan me")
@@ -170,20 +161,7 @@ class PhotoEditResponsesTest(DeclaredResponseTestCase):
                 )
                 self.assertEqual(1, body["count"])
 
-    def test_generate_and_save_a_caption(self) -> None:
-        with (
-            patch("api.views.photos.feature_enabled", return_value=True),
-            patch(
-                "api.views.photos.captioning.generate_photo_caption",
-                return_value=True,
-            ),
-        ):
-            self.assert_declared(
-                "/api/photosedit/generateim2txt/",
-                "/api/photosedit/generateim2txt/",
-                method="post",
-                data={"image_hash": self.photo.image_hash},
-            )
+    def test_save_a_caption(self) -> None:
         self.assert_declared(
             "/api/photosedit/savecaption/",
             "/api/photosedit/savecaption/",

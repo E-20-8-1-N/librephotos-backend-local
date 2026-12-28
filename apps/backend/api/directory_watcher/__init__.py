@@ -37,8 +37,6 @@ from api.directory_watcher.processing_jobs import (
     generate_face_embeddings,
     generate_ocr,
     generate_ocr_job,
-    generate_tag_job,
-    generate_tags,
     geolocation_job,
     scan_faces,
 )
@@ -81,8 +79,6 @@ __all__ = [
     "find_matching_jpeg_photo",
     "find_matching_image_for_video",
     # Processing jobs
-    "generate_tags",
-    "generate_tag_job",
     "generate_ocr",
     "generate_ocr_job",
     "add_geolocation",

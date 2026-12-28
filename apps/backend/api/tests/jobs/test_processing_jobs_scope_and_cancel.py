@@ -19,12 +19,9 @@ from api.directory_watcher.processing_jobs import (
     generate_face_embeddings,
     generate_ocr,
     generate_ocr_job,
-    generate_tag_job,
-    generate_tags,
     geolocation_job,
 )
 from api.models import Face, LongRunningJob, Photo
-from api.models.photo_caption import PhotoCaption
 from api.tests.ocr.installed_models import every_ocr_model_installed
 from api.tests.utils import (
     create_test_face,
@@ -96,11 +93,6 @@ class QueuedTasksCarryPrimaryKeysTest(TestCase):
         self.assertEqual(async_task.call_count, 1)
         return async_task.call_args.args[1]
 
-    def test_generate_tags_queues_the_photo_id(self):
-        payload = self._queued_payload(generate_tags)
-        self.assertNotIsInstance(payload, Photo)
-        self.assertEqual(payload, self.photo.pk)
-
     def test_add_geolocation_queues_the_photo_id(self):
         payload = self._queued_payload(add_geolocation)
         self.assertNotIsInstance(payload, Photo)
@@ -125,13 +117,6 @@ class CancelledJobWorkerTest(TestCase):
         job = _job(self.user, job_type, target=5)
         job.cancel()
         return job
-
-    def test_generate_tag_job_skips_work(self):
-        job = self._cancelled_job(LongRunningJob.JOB_GENERATE_TAGS)
-        with patch("api.search.semantic.generate_photo_tags") as tag:
-            generate_tag_job(self.photo.pk, job.job_id)
-        tag.assert_not_called()
-        self.assertFalse(PhotoCaption.objects.filter(photo=self.photo).exists())
 
     def test_geolocation_job_skips_work(self):
         job = self._cancelled_job(LongRunningJob.JOB_ADD_GEOLOCATION)

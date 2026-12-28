@@ -9,7 +9,7 @@ from rest_framework.response import Response
 
 from api.directory_watcher.event_places import Place
 from api.directory_watcher.processing_jobs import MISSING_BIG_THUMBNAIL
-from api.directory_watcher.scan_jobs import recognition_steps, tag_steps
+from api.directory_watcher.scan_jobs import recognition_steps
 from api.jobs.queue import enqueue_chain
 from api.jobs.start import start_jobs
 from api.models import LibraryLook, LongRunningJob, Photo, User
@@ -175,7 +175,7 @@ def _watch(user: User) -> WatchPreparation:
 def start_recognition(user: User) -> Response:
     return start_jobs(
         user,
-        recognition_steps(user, tag_steps(user)),
+        recognition_steps(user),
         "recognising the photos",
         prerequisites=missing_models_prerequisites(user),
     )
@@ -205,7 +205,7 @@ def resume_recognition() -> None:
         if _stopped_without_search_model(user):
             enqueue_chain(
                 user,
-                recognition_steps(user, tag_steps(user)),
+                recognition_steps(user),
                 exclusive=False,
                 continue_on_error=True,
             )

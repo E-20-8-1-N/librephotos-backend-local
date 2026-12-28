@@ -29,7 +29,6 @@ from rest_framework.views import APIView
 from api.accounts.permissions import IsOwnerOrReadOnly, IsPhotoOrAlbumSharedTo
 from api.albums.member_grants import photos_seen_through_albums, seen_links
 from api.albums.timeline_filter import timeline_filter_q
-from api.classification import captioning
 from api.drf.exceptions import (
     Conflict,
     SelectionChanged,
@@ -64,14 +63,12 @@ from api.models.photo import (
     shared_library_q,
     trash_photos,
 )
-from api.models.photo_caption import PhotoCaption
 from api.models.tag import refresh_tag_photo_counts, tag_ids_for_photos
 from api.photos.files import free_for_main, remove_photos
 from api.photos.photo_keys import PhotoKeys
 from api.photos.selection import not_in_own_album_q
 from api.photos.trash_snapshot import digest_of, one_read, snapshot_of, trashed_by
 from api.photos.turn_state import TurnMovedOnError, current_turn
-from api.runtime.features import feature_enabled
 from api.search.metadata_filter import no_location_q
 from api.serializers.album_user import (
     AlbumUserListSerializer,
@@ -1037,35 +1034,14 @@ def _unshare_photos_from(photo_ids: list[uuid.UUID], recipient: User) -> int:
 
 
 class GeneratePhotoCaption(APIView):
-    # Ownership is the owned_by() lookup below; IsOwnerOrReadOnly listed here
-    # never ran (it only has has_object_permission, and nothing calls
-    # check_object_permissions), so anonymous callers reached the body.
+    """Refused (403): the Gallery asks Cetapod's board for a caption (POST /caption)."""
+
     permission_classes = (IsAuthenticated,)
 
     @extend_schema(request=PhotoCaptionRequest, responses=StatusResponse)
     def post(self, request: Request, format: str | None = None) -> Response:
-        if not feature_enabled("IMAGE_CAPTIONING"):
-            raise PermissionDenied("Image captioning is disabled")
-
-        image_hash = parse_body(request, PhotoCaptionRequest)["image_hash"]
-
-        photo = (
-            Photo.objects.owned_by(request_user(request))
-            .filter(image_hash=image_hash)
-            .first()
-        )
-        if photo is None:
-            raise NotFound("photo not found")
-
-        caption_instance, created = PhotoCaption.objects.get_or_create(photo=photo)
-        res = captioning.generate_photo_caption(caption_instance)
-
-        if not res:
-            raise APIException(
-                "Failed to generate caption. Check service logs for details.",
-                code="caption_failed",
-            )
-        return Response({"status": True})
+        parse_body(request, PhotoCaptionRequest)
+        raise PermissionDenied("Captions come from Cetapod")
 
 
 class SavePhotoCaption(APIView):

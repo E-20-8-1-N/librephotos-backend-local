@@ -111,7 +111,6 @@ class HomeScanTest(TestCase):
         target = thread.call_args.kwargs["target"]
         target()
         self.assertTrue(scan.call_args.kwargs["inline_image_processing"])
-        self.assertTrue(scan.call_args.kwargs["force_im2txt"])
         scan.reset_mock()
         LongRunningJob.objects.filter(pk=job.pk).update(cancelled=True)
         target()

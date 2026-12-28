@@ -11,10 +11,13 @@ alone (#2888); ``POST /api/library/processing-status/retry-unmatched-faces/``
 asks the model about them again.
 
 Each stage counts with the same ``Q`` its job selects with
-(``needs_things``, ``needs_ocr``, ...), so a finished run brings the count
+(``needs_ocr``, ``needs_face_scan``, ...), so a finished run brings the count
 to zero. The photo counts are one aggregate over the user's photos, the
 face counts two more queries, and the jobs two: the cost does not grow
 with the library.
+
+"things" and "captions" stay stage keys but are never listed and cannot be
+started here: Cetapod makes the captions and Things (api.classification.captioning).
 """
 
 from __future__ import annotations
@@ -28,20 +31,15 @@ from django.db.models import Count, OuterRef, Q, Subquery
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from api.classification.captioning import captioning_available
 from api.directory_watcher import scan_photos
 from api.directory_watcher.processing_jobs import (
     active_ocr_model,
     add_geolocation,
     faces_missing_encoding,
-    generate_captions,
     generate_face_embeddings,
     generate_ocr,
-    generate_tags,
-    needs_caption,
     needs_face_scan,
     needs_ocr,
-    needs_things,
     needs_thumbnails,
     scan_faces,
     unmatched_faces,
@@ -54,7 +52,6 @@ from api.models import LongRunningJob, Photo, User
 from api.photos.library_files import rescan_targets
 from api.runtime.features import feature_enabled
 from api.runtime.ml_models import (
-    captioning_model_prerequisites,
     download_missing_models,
     missing_models_prerequisites,
 )
@@ -119,17 +116,6 @@ def _start_thumbnails(user: User) -> Response:
     return response
 
 
-def _start_things(user: User) -> Response:
-    return start_job(
-        user,
-        J.JOB_GENERATE_TAGS,
-        generate_tags,
-        user,
-        description="finding things",
-        prerequisites=missing_models_prerequisites(user),
-    )
-
-
 def _start_search(user: User) -> Response:
     return start_job(
         user,
@@ -181,17 +167,6 @@ def _start_text(user: User) -> Response:
     )
 
 
-def _start_captions(user: User) -> Response:
-    return start_job(
-        user,
-        J.JOB_GENERATE_CAPTIONS,
-        generate_captions,
-        user,
-        description="caption generation",
-        prerequisites=captioning_model_prerequisites(user),
-    )
-
-
 @dataclass(frozen=True)
 class Stage:
     """One row of the status: when it applies, what it counts, which job does it.
@@ -210,13 +185,6 @@ class Stage:
 STAGES: tuple[Stage, ...] = (
     Stage(
         "thumbnails", J.JOB_SCAN_PHOTOS, _always, needs_thumbnails, _start_thumbnails
-    ),
-    Stage(
-        "things",
-        J.JOB_GENERATE_TAGS,
-        lambda: feature_enabled("SCENE_CLASSIFICATION"),
-        needs_things,
-        _start_things,
     ),
     Stage(
         "search",
@@ -247,13 +215,6 @@ STAGES: tuple[Stage, ...] = (
         _start_face_recognition,
     ),
     Stage("text", J.JOB_GENERATE_OCR, _ocr_on, _needs_text, _start_text),
-    Stage(
-        "captions",
-        J.JOB_GENERATE_CAPTIONS,
-        captioning_available,
-        needs_caption,
-        _start_captions,
-    ),
 )
 STAGES_BY_KEY = {stage.key: stage for stage in STAGES}
 
@@ -421,8 +382,8 @@ def retry_unmatched_faces(user: User) -> Response:
 
 
 def _enabled_stage(key: StageKey) -> Stage:
-    """The stage, or a 403 (``stage_off``) while it is turned off."""
-    stage = STAGES_BY_KEY[key]
-    if not stage.enabled():
+    """The stage, or a 403 (``stage_off``) while it is turned off or Cetapod's."""
+    stage = STAGES_BY_KEY.get(key)
+    if stage is None or not stage.enabled():
         raise PermissionDenied("This processing stage is turned off.", code="stage_off")
     return stage

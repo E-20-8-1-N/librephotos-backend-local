@@ -2885,6 +2885,56 @@
         }
       }
     },
+    "/api/cetapod/caption/": {
+      "post": {
+        "operationId": "api_cetapod_caption_create",
+        "description": "Cetapod's caption and Things for the photo or video at a path.\n\nLike the other backend views, reachable only on the photos network. Stored\nas ``im2txt`` and the photo's Things; the user's own caption is kept. A\npath LibrePhotos has not scanned yet is 404, for Cetapod to send again; a\npath in the home of someone without a LibrePhotos account is 403, as it\nnever will be.",
+        "tags": [
+          "api"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackendSetCaptionRequestRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/BackendSetCaptionRequestRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/BackendSetCaptionRequestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "basicAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/check-file-contents/": {
       "post": {
         "operationId": "api_check_file_contents_create",
@@ -5275,7 +5325,7 @@
     "/api/find-things/": {
       "post": {
         "operationId": "api_find_things_create",
-        "description": "Find the things in the requester's photos with OpenCLIP, as a job (#2765).\n\nWithout ``full_scan`` the photos that have no things yet; with it every\nphoto again, after the list of things (``custom_tags.txt``) or the\nconfidence changed. Only the things and their albums are replaced, never\nthe user's own tags. Refused (403) while Things are turned off; a second\nstart while one runs is a 409.",
+        "description": "Refused (403): Cetapod finds the Things with each caption (api.classification.captioning).",
         "tags": [
           "api"
         ],
@@ -5906,7 +5956,7 @@
     "/api/generate-captions/": {
       "post": {
         "operationId": "api_generate_captions_create",
-        "description": "Caption the requester's photos, as a job (#2211).\n\nRefused (403) while captioning is off: the feature switch, or the\ncaptioning model set to \"None\". When the model is not on disk yet its\ndownload is chained in front and the answer says so (``downloads_model``).",
+        "description": "Refused (403): Cetapod captions every photo (api.classification.captioning).",
         "tags": [
           "api"
         ],
@@ -12616,6 +12666,7 @@
     "/api/photosedit/generateim2txt/": {
       "post": {
         "operationId": "api_photosedit_generateim2txt_create",
+        "description": "Refused (403): the Gallery asks Cetapod's board for a caption (POST /caption).",
         "tags": [
           "api"
         ],
@@ -18746,6 +18797,30 @@
         },
         "required": [
           "path"
+        ]
+      },
+      "BackendSetCaptionRequestRequest": {
+        "type": "object",
+        "description": "Cetapod's caption and Things for the photo or video at ``path``.",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "caption": {
+            "type": "string"
+          },
+          "things": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "caption",
+          "path",
+          "things"
         ]
       },
       "BlankEnum": {

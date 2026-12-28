@@ -1,6 +1,7 @@
 """Endpoints that start background jobs (through ``api.jobs.start``)."""
 
 from django.db import transaction
+from django.db.models import Q
 from drf_spectacular.utils import extend_schema
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
@@ -11,7 +12,7 @@ from rest_framework.views import APIView
 from api.accounts.home_scan import start_home_scan, user_from_path
 from api.accounts.user_locks import lock_users
 from api.albums.auto_albums import delete_missing_photos
-from api.classification.captioning import captioning_available
+from api.classification.captioning import store_caption
 from api.directory_watcher import scan_photos
 from api.directory_watcher.content_check import (
     FolderError,
@@ -27,7 +28,7 @@ from api.faces.deduplicate import deduplicate_faces_job
 from api.jobs.queue import JobStep, run_chain_now
 from api.jobs.start import start_job
 from api.metadata.date_rules_job import reapply_date_rules_job
-from api.models import LongRunningJob
+from api.models import LongRunningJob, Photo
 from api.models.user import User
 from api.photos.library_files import rescan_targets, scannable_files
 from api.photos.missing_library import missing_library
@@ -35,11 +36,13 @@ from api.photos.outside_library import trash_photos_outside_library_job
 from api.photos.retention import empty_trash_job, trashed_photos
 from api.runtime.features import feature_enabled
 from api.runtime.ml_models import (
-    captioning_model_prerequisites,
     download_missing_models,
-    missing_models_prerequisites,
 )
-from api.serializers.backend_scan import BackendJobResponse, BackendPathRequest
+from api.serializers.backend_scan import (
+    BackendJobResponse,
+    BackendPathRequest,
+    BackendSetCaptionRequest,
+)
 from api.serializers.job import (
     CaptionsJobStartedResponseSerializer,
     CheckFileContentsRequest,
@@ -53,6 +56,7 @@ from api.serializers.job import (
     ScanFilesResponseSerializer,
     TrashCountResponseSerializer,
 )
+from api.serializers.photos import StatusResponse
 from api.thumbnails.metadata import strip_thumbnail_metadata_job
 
 
@@ -337,6 +341,36 @@ class BackendScanPhotosView(APIView):
         return self.post(request, format)
 
 
+class BackendSetCaptionView(APIView):
+    """Cetapod's caption and Things for the photo or video at a path.
+
+    Like the other backend views, reachable only on the photos network. Stored
+    as ``im2txt`` and the photo's Things; the user's own caption is kept. A
+    path LibrePhotos has not scanned yet is 404, for Cetapod to send again; a
+    path in the home of someone without a LibrePhotos account is 403, as it
+    never will be.
+    """
+
+    permission_classes = (AllowAny,)
+
+    @extend_schema(request=BackendSetCaptionRequest, responses=StatusResponse)
+    def post(self, request: Request, format: str | None = None) -> Response:
+        body = parse_body(request, BackendSetCaptionRequest)
+        try:
+            user, path = user_from_path(body["path"])
+        except NotFound as error:
+            raise PermissionDenied("No LibrePhotos account for this home") from error
+        photo = (
+            Photo.objects.owned_by(user)
+            .filter(Q(main_file__path=path) | Q(files__path=path))
+            .first()
+        )
+        if photo is None:
+            raise NotFound("No photo at this path yet")
+        store_caption(photo, body["caption"], body["things"])
+        return Response({"status": True})
+
+
 class BackendDeleteMissingPhotosView(APIView):
     permission_classes = (AllowAny,)
 
@@ -413,12 +447,7 @@ class GenerateOcrView(APIView):
 
 
 class GenerateCaptionsView(APIView):
-    """Caption the requester's photos, as a job (#2211).
-
-    Refused (403) while captioning is off: the feature switch, or the
-    captioning model set to "None". When the model is not on disk yet its
-    download is chained in front and the answer says so (``downloads_model``).
-    """
+    """Refused (403): Cetapod captions every photo (api.classification.captioning)."""
 
     permission_classes = (IsAuthenticated,)
 
@@ -427,55 +456,19 @@ class GenerateCaptionsView(APIView):
         responses=CaptionsJobStartedResponseSerializer,
     )
     def post(self, request: Request, format: str | None = None) -> Response:
-        from api.directory_watcher.processing_jobs import generate_captions
-
-        if not captioning_available():
-            raise PermissionDenied("Image captioning is disabled")
-        user = request_user(request)
-        full_scan = parse_body(request, GenerateCaptionsRequest)["full_scan"]
-        prerequisites = captioning_model_prerequisites(user)
-        response = start_job(
-            user,
-            LongRunningJob.JOB_GENERATE_CAPTIONS,
-            generate_captions,
-            user,
-            full_scan=full_scan,
-            description="caption generation",
-            prerequisites=prerequisites,
-        )
-        response.data["downloads_model"] = bool(prerequisites)
-        return response
+        parse_body(request, GenerateCaptionsRequest)
+        raise PermissionDenied("Captions come from Cetapod")
 
 
 class FindThingsView(APIView):
-    """Find the things in the requester's photos with OpenCLIP, as a job (#2765).
-
-    Without ``full_scan`` the photos that have no things yet; with it every
-    photo again, after the list of things (``custom_tags.txt``) or the
-    confidence changed. Only the things and their albums are replaced, never
-    the user's own tags. Refused (403) while Things are turned off; a second
-    start while one runs is a 409.
-    """
+    """Refused (403): Cetapod finds the Things with each caption (api.classification.captioning)."""
 
     permission_classes = (IsAuthenticated,)
 
     @extend_schema(request=FindThingsRequest, responses=JobStartedResponseSerializer)
     def post(self, request: Request, format: str | None = None) -> Response:
-        from api.directory_watcher.processing_jobs import generate_tags
-
-        if not feature_enabled("SCENE_CLASSIFICATION"):
-            raise PermissionDenied("Things are turned off")
-        user = request_user(request)
-        full_scan = parse_body(request, FindThingsRequest)["full_scan"]
-        return start_job(
-            user,
-            LongRunningJob.JOB_GENERATE_TAGS,
-            generate_tags,
-            user,
-            full_scan=full_scan,
-            description="finding things",
-            prerequisites=missing_models_prerequisites(user),
-        )
+        parse_body(request, FindThingsRequest)
+        raise PermissionDenied("Things come from Cetapod")
 
 
 class StripThumbnailMetadataView(APIView):

@@ -227,9 +227,10 @@ class PersonViewSet(
 
 def _get_active_tag_thing_types() -> list[str]:
     """Return the AlbumThing thing_type values of the tagger's albums."""
+    from api.models.photo_caption import CETAPOD_THING_TYPE
     from api.search.semantic import TAG_THING_TYPE
 
-    return [TAG_THING_TYPE, "caption_generator_tag"]
+    return [TAG_THING_TYPE, CETAPOD_THING_TYPE]
 
 
 def _thing_has_visible_photo() -> Exists:
