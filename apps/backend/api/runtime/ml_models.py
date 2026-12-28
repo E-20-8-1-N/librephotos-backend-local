@@ -337,8 +337,8 @@ def _is_model_selected(model: MlModel) -> bool:
         # The inference server owns its caption/Thing model.
         return False
     if model_type == MlTypes.CLIP:
-        # Tags, semantic search and similar photos: always needed.
-        return True
+        # Tags, semantic search and similar photos.
+        return settings.FEATURE_SEMANTIC_SEARCH
     if model_type == MlTypes.FACE_RECOGNITION:
         return (
             feature_enabled("FACE_DETECTION")

@@ -4,6 +4,7 @@ import uuid
 from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
@@ -47,8 +48,11 @@ def photos_missing_clip_embeddings(user: User) -> QuerySet[Photo]:
 
     That includes photos embedded by an earlier model: they are re-embedded in
     place, never cleared first. One that cannot be converted loses its earlier
-    embedding instead (``_drop_earlier_embeddings``).
+    embedding instead (``_drop_earlier_embeddings``). None while semantic
+    search is off.
     """
+    if not settings.FEATURE_SEMANTIC_SEARCH:
+        return Photo.objects.none()
     return Photo.objects.owned_by(user).filter(needs_search_embedding())
 
 

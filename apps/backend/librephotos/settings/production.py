@@ -136,6 +136,10 @@ FEATURE_PROCESS_EMBEDDED_MEDIA = env_flag(
     "FEATURE_PROCESS_EMBEDDED_MEDIA", default=True
 )
 
+# Semantic search and similar photos need the OpenCLIP sidecar, which this fork
+# does not run: search matches words, and Cetapod answers semantic queries.
+FEATURE_SEMANTIC_SEARCH = env_flag("FEATURE_SEMANTIC_SEARCH", default=False)
+
 # Deploy-time feature switches. They all default to on, so an upgrade changes
 # nothing; set one to false/0/no/off to stop that work from being done at all.
 FEATURE_VIDEO = env_flag("FEATURE_VIDEO", default=True)
