@@ -1,5 +1,4 @@
 import uuid
-from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -12,7 +11,7 @@ from api.models import AlbumThing, Photo, PhotoOcr, album_thing
 from api.models.album_thing import set_photo_album_things
 from api.models.photo_caption import PhotoCaption
 from api.photos.loaded_picture import still_the_loaded_picture
-from api.search import embedding_jobs, semantic
+from api.search import embedding_jobs
 from api.search.semantic import OPENCLIP, TAG_THING_TYPE
 from api.tests.derived_race_threads import HOLDER, WAITER, HeldRace
 from api.tests.scanning.test_stale_enrichment import ENGINE, OLD_TEXT, ocr_reply
@@ -105,49 +104,6 @@ class EmbeddingTagsAgainstRekeyPostgresTest(TransactionTestCase):
             AlbumThing.objects.filter(
                 photos=self.photo, thing_type=TAG_THING_TYPE
             ).exists()
-        )
-
-
-class ThingsRunsPostgresTest(TransactionTestCase):
-    def setUp(self):
-        if connection.vendor != "postgresql":
-            self.skipTest("two connections; SQLite serializes the two transactions")
-        self.photo = create_test_photo(owner=create_test_user())
-        PhotoCaption.objects.get_or_create(photo=self.photo)
-
-    def find_things(self, things):
-        reply = SimpleNamespace(json=lambda: {"tags": {"tags": things}})
-        with (
-            mock.patch.object(semantic, "feature_enabled", return_value=True),
-            mock.patch.object(semantic.sidecars, "post", return_value=reply),
-        ):
-            semantic.generate_photo_tags(
-                PhotoCaption.objects.get(photo=self.photo), force=True
-            )
-
-    def test_the_second_run_waits_and_its_things_are_the_albums(self):
-        race = HeldRace()
-        real_update = PhotoCaption._update_tag_album_things
-
-        def hold_then_update(caption, result):
-            race.hold_once()
-            real_update(caption, result)
-
-        with mock.patch.object(
-            PhotoCaption, "_update_tag_album_things", hold_then_update
-        ):
-            race.run(
-                hold=lambda: self.find_things(["cat"]),
-                wait=lambda: self.find_things(["dog"]),
-            )
-
-        self.assertEqual({HOLDER, WAITER}, race.finished)
-        self.assertTrue(race.blocked)
-        caption = PhotoCaption.objects.get(photo=self.photo)
-        albums = AlbumThing.objects.filter(photos=self.photo, thing_type=TAG_THING_TYPE)
-        self.assertEqual(
-            caption.captions_json[OPENCLIP]["tags"],
-            list(albums.values_list("title", flat=True)),
         )
 
 

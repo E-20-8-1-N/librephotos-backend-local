@@ -451,9 +451,6 @@ class FollowUpTasksTest(ScanPhotosCharacterizationBase):
 
     def test_feature_flags_off_skip_optional_jobs(self):
         res = self.run_scan(walk_result=["/p/a.jpg"], finish_work=True)
-        # The combined job is always queued and checks both feature switches
-        # when it runs; disabled inference itself does no work.
-        self.assertEqual(len(res["tasks"].find(scan_jobs.generate_im2txt_captions)), 1)
         self.assertEqual(res["tasks"].find(scan_jobs.add_geolocation), [])
         # Without face detection the embedding job is alone: no chain.
         self.assertIsNone(res["chain"])
@@ -472,18 +469,12 @@ class FollowUpTasksTest(ScanPhotosCharacterizationBase):
                 "FEATURE_FACE_DETECTION": True,
             },
         )
-        tags = res["tasks"].find(scan_jobs.generate_im2txt_captions)
         geo = res["tasks"].find(scan_jobs.add_geolocation)
-        self.assertEqual(len(tags), 1)
         self.assertEqual(len(geo), 1)
-        # (user,), with job_id by name; tags select by need, geolocation
-        # takes full_scan.
-        self.assertEqual(tags[0][1], (self.user,))
-        self.assertNotIn("full_scan", tags[0][2])
+        # (user,), with job_id by name; geolocation takes full_scan.
         self.assertTrue(geo[0][2]["full_scan"])
-        tags_job = LongRunningJob.objects.get(job_id=tags[0][2]["job_id"])
-        self.assertEqual(tags_job.job_type, LongRunningJob.JOB_GENERATE_IM2TXT)
-        self.assertIsNone(tags_job.started_at)
+        geo_job = LongRunningJob.objects.get(job_id=geo[0][2]["job_id"])
+        self.assertIsNone(geo_job.started_at)
         chain_funcs = [entry[0] for entry in res["chain"].appended]
         self.assertEqual(
             chain_funcs,
@@ -510,7 +501,6 @@ class FollowUpTasksTest(ScanPhotosCharacterizationBase):
                 scan_jobs.scan_faces,
             ],
         )
-        self.assertEqual(len(res["tasks"].find(scan_jobs.generate_im2txt_captions)), 1)
         self.assertEqual(len(res["tasks"].find(scan_jobs.add_geolocation)), 1)
 
     def test_recognition_still_runs_after_a_failed_download(self):
@@ -532,21 +522,19 @@ class FollowUpTasksTest(ScanPhotosCharacterizationBase):
             len(res["tasks"].find(scan_jobs.batch_calculate_clip_embedding)), 1
         )
 
-    def test_regular_scan_automatically_queues_combined_generation_after_ingestion(
-        self,
-    ):
+    def test_a_scan_queues_no_caption_or_things_job(self):
+        """Cetapod captions the photos and finds their Things."""
         flags = {"FEATURE_IMAGE_CAPTIONING": True, "FEATURE_SCENE_CLASSIFICATION": True}
-        pending = self.run_scan(walk_result=["/p/a.jpg"], flags=flags)
-        self.assertEqual([], pending["tasks"].find(scan_jobs.generate_im2txt_captions))
-        with (
-            override_settings(**flags),
-            patch("api.jobs.store.add", TaskRecorder(self.tasks)),
-            self.captureOnCommitCallbacks(execute=True),
-        ):
-            self.finish_queued_work()
-        jobs = pending["tasks"].find(scan_jobs.generate_im2txt_captions)
-        self.assertEqual(1, len(jobs))
-        self.assertEqual((self.user,), jobs[0][1])
+        self.run_scan(walk_result=["/p/a.jpg"], flags=flags, finish_work=True)
+        self.assertFalse(
+            LongRunningJob.objects.filter(
+                job_type__in=(
+                    LongRunningJob.JOB_GENERATE_IM2TXT,
+                    LongRunningJob.JOB_GENERATE_TAGS,
+                    LongRunningJob.JOB_GENERATE_CAPTIONS,
+                )
+            ).exists()
+        )
 
     # ---- follow-ups wait for the scan's own work ----------------------
 

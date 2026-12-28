@@ -359,28 +359,28 @@ class ImportUploadedPhotoTest(TestCase):
         self.assertEqual(7, upload.album_id)
 
     def test_a_failing_step_names_the_file_and_the_rest_still_run(self):
-        self.steps["tags"].side_effect = RuntimeError("tagger down")
+        self.steps["date"].side_effect = RuntimeError("no date")
         self.steps["faces"].side_effect = RuntimeError("faces down")
 
         job = self.run_import()
 
         self.steps["places"].assert_called_once()
         self.assertEqual(1, job.progress_current)
-        self.assertNotIn("tags", job.result["stages"])
+        self.assertNotIn("date", job.result["stages"])
         self.assertEqual(1, job.result["stages"]["places"])
         self.assertEqual(
             [
                 {
                     "photo_id": str(self.photo.pk),
                     "file": "IMG_1.jpg",
-                    "stage": "tags",
-                    "error": "tagger down",
+                    "stage": "date",
+                    "error": "no date",
                 }
             ],
             job.result["failed_files"],
         )
         self.assertEqual(1, job.result["error_count"])
-        self.assertEqual(["IMG_1.jpg: tags: tagger down"], job.result["errors"])
+        self.assertEqual(["IMG_1.jpg: date: no date"], job.result["errors"])
 
     def test_keeps_the_newest_failed_files(self):
         J.objects.filter(pk=self.job.pk).update(
@@ -433,11 +433,6 @@ class UploadStepsTest(TestCase):
         ) as work:
             upload_import._date(self.upload)
         work.assert_called_once_with(self.photo, None)
-
-    def test_tags(self):
-        with mock.patch.object(upload_import.semantic, "generate_photo_tags") as work:
-            upload_import._tags(self.upload)
-        self.assertEqual(self.photo.pk, work.call_args.args[0].photo_id)
 
     def test_places(self):
         with mock.patch.object(upload_import, "geolocate_photo") as geolocate:

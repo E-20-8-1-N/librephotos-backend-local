@@ -1,11 +1,6 @@
-from unittest.mock import patch
-
-import requests
 from django.test import TestCase
 
-from api.classification.captioning import generate_photo_caption
 from api.models import PhotoCaption
-from api.search.semantic import generate_photo_tags
 from api.tests.utils import create_test_photo, create_test_user
 
 
@@ -35,37 +30,12 @@ class PhotoCaptionModelTest(TestCase):
                 photo=self.photo, captions_json={"user_caption": "Second caption"}
             )
 
-    def test_generate_captions_im2txt(self):
-        """Test generating im2txt captions"""
-        caption = PhotoCaption.objects.create(photo=self.photo)
-
-        self.photo.thumbnail.thumbnail_big = ""
-        self.photo.thumbnail.save(update_fields=["thumbnail_big"])
-        result = generate_photo_caption(caption, commit=False)
-        self.assertFalse(result)
-
     def test_apply_user_caption(self):
         """Test saving user captions"""
         caption = PhotoCaption.objects.create(photo=self.photo)
 
         result = caption.apply_user_caption("My beautiful photo")
         self.assertEqual(result, "My beautiful photo")
-
-    def test_generate_tag_captions_skips_existing(self):
-        """Test that generate_photo_tags skips if active model tags already exist"""
-        caption = PhotoCaption.objects.create(photo=self.photo)
-
-        caption.captions_json = {
-            "im2txt": "A landscape",
-            "im2txt_tag": "outdoor, landscape",
-        }
-        caption.save()
-
-        # Should return early since the active model's tags already exist
-        generate_photo_tags(caption, commit=True)
-        caption.refresh_from_db()
-
-        self.assertIn("im2txt_tag", caption.captions_json)
 
     def test_recreate_search_captions_delegates_to_photo_search(self):
         """Test that recreate_search_captions delegates to PhotoSearch"""
@@ -147,53 +117,3 @@ class PhotoCaptionModelTest(TestCase):
         caption.captions_json = {"user_caption": ""}
         caption.save()
         self.assertEqual(caption.captions_json["user_caption"], "")
-
-    @patch("api.classification.caption_generator.generate")
-    def test_generate_tag_captions_handles_error_response(self, mock_post):
-        """Test that generate_photo_tags handles non-OK HTTP response gracefully"""
-        caption = PhotoCaption.objects.create(photo=self.photo)
-
-        mock_post.side_effect = requests.HTTPError("500 Server Error")
-        with self.assertRaises(requests.HTTPError):
-            generate_photo_tags(caption, commit=False)
-
-        # captions_json should remain unchanged
-        self.assertIsNone(caption.captions_json)
-
-    @patch("api.classification.caption_generator.generate")
-    def test_generate_tag_captions_handles_non_json_response(self, mock_post):
-        """Test that generate_photo_tags handles non-JSON response body gracefully"""
-        caption = PhotoCaption.objects.create(photo=self.photo)
-
-        mock_post.side_effect = ValueError("No JSON object could be decoded")
-        with self.assertRaises(ValueError):
-            generate_photo_tags(caption, commit=False)
-
-        # captions_json should remain unchanged
-        self.assertIsNone(caption.captions_json)
-
-    @patch("api.classification.caption_generator.generate")
-    def test_generate_tag_captions_handles_missing_tags_key(self, mock_post):
-        """Test that generate_photo_tags handles JSON response without 'tags' key"""
-        caption = PhotoCaption.objects.create(photo=self.photo)
-
-        mock_post.side_effect = ValueError(
-            "Caption generator returned no caption or Things"
-        )
-        with self.assertRaises(ValueError):
-            generate_photo_tags(caption, commit=False)
-
-        # captions_json should remain unchanged
-        self.assertIsNone(caption.captions_json)
-
-    @patch("api.classification.caption_generator.generate")
-    def test_generate_tag_captions_handles_400_response(self, mock_post):
-        """Test that generate_photo_tags handles HTTP 400 (bad request) gracefully"""
-        caption = PhotoCaption.objects.create(photo=self.photo)
-
-        mock_post.side_effect = requests.HTTPError("400 Client Error")
-        with self.assertRaises(requests.HTTPError):
-            generate_photo_tags(caption, commit=False)
-
-        # captions_json should remain unchanged
-        self.assertIsNone(caption.captions_json)

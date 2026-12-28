@@ -13,17 +13,14 @@ from rest_framework.test import APIClient
 
 from api.directory_watcher import utils as watcher_utils
 from api.models import LongRunningJob, Photo
-from api.models.album_thing import AlbumThing
 from api.models.photo_caption import PhotoCaption
 from api.search import semantic
 from api.search.embedding_jobs import store_clip_embeddings
-from api.search.semantic import generate_photo_tags
 from api.search.similarity import search_similar_image
 from api.tests.queue_recorder import QueueRecorder
 from api.tests.utils import (
     create_test_job,
     create_test_photo,
-    create_test_tag,
     create_test_user,
 )
 
@@ -135,94 +132,6 @@ class SimilarPhotosTest(TestCase):
 
 
 @override_settings(FEATURE_SCENE_CLASSIFICATION=True)
-class ExternalTagsDoNotStoreEmbeddingsTest(TestCase):
-    def setUp(self):
-        self.photo = create_test_photo(owner=create_test_user())
-        self.caption, _ = PhotoCaption.objects.get_or_create(photo=self.photo)
-        self.caption.captions_json = None
-        self.caption.save()
-
-    def _tag(self, body):
-        return self._tag_again(body, force=False)
-
-    def test_one_run_gives_caption_and_things_without_a_search_embedding(self):
-        post = self._tag({"tags": {"tags": ["beach"], "embedding": [3.0, 4.0]}})
-
-        self.assertEqual(".webp", post.call_args.args[1])
-        self.photo.refresh_from_db()
-        self.assertIsNone(self.photo.clip_embeddings)
-        caption = PhotoCaption.objects.get(photo=self.photo)
-        self.assertEqual(caption.captions_json["im2txt_tag"], "beach")
-        self.assertEqual(
-            list(
-                AlbumThing.objects.filter(photos=self.photo).values_list(
-                    "title", "thing_type"
-                )
-            ),
-            [("beach", "caption_generator_tag")],
-        )
-
-    def _tag_again(self, body, force):
-        with patch(
-            "api.classification.caption_generator.generate",
-            return_value=("A beach", ", ".join(body["tags"]["tags"])),
-        ) as post:
-            generate_photo_tags(self.caption, force=force)
-        return post
-
-    def _things(self):
-        return sorted(
-            AlbumThing.objects.filter(
-                photos=self.photo, thing_type="caption_generator_tag"
-            ).values_list("title", flat=True)
-        )
-
-    def test_force_replaces_the_things_and_keeps_the_rest(self):
-        self._tag({"tags": {"tags": ["beach", "dog"]}})
-        self.caption.refresh_from_db()
-        self.caption.captions_json = {
-            **self.caption.captions_json,
-            "user_caption": "Our summer",
-        }
-        self.caption.save()
-        tag = create_test_tag(self.photo.owner, "holiday")
-        tag.photos.add(self.photo)
-
-        post = self._tag_again({"tags": {"tags": ["tortoise"]}}, force=True)
-
-        post.assert_called_once()
-        caption = PhotoCaption.objects.get(photo=self.photo)
-        self.assertEqual(caption.captions_json["im2txt_tag"], "tortoise")
-        self.assertEqual(caption.captions_json["user_caption"], "Our summer")
-        self.assertEqual(self._things(), ["tortoise"])
-        self.assertEqual(
-            list(self.photo.tags.values_list("name", flat=True)), ["holiday"]
-        )
-
-    def test_without_force_a_tagged_photo_is_skipped(self):
-        self._tag({"tags": {"tags": ["beach"]}})
-        self.caption.refresh_from_db()
-
-        post = self._tag_again({"tags": {"tags": ["tortoise"]}}, force=False)
-
-        post.assert_not_called()
-        self.assertEqual(self._things(), ["beach"])
-
-    def test_force_still_needs_a_big_thumbnail(self):
-        self.photo.thumbnail.thumbnail_big = ""
-        self.photo.thumbnail.save()
-
-        post = self._tag_again({"tags": {"tags": ["tortoise"]}}, force=True)
-
-        post.assert_not_called()
-
-    @override_settings(FEATURE_SCENE_CLASSIFICATION=False)
-    def test_tagging_off_tags_nothing(self):
-        with patch("api.classification.caption_generator.generate") as post:
-            generate_photo_tags(self.caption)
-        post.assert_not_called()
-
-
 @override_settings(FEATURE_SCENE_CLASSIFICATION=True)
 class EmbeddingsAfterTagsTest(TestCase):
     def _finish_tags_job(self):
@@ -338,32 +247,6 @@ class ConversionReTagsTest(TestCase):
             post.return_value = _reply(reply)
             store_clip_embeddings(objs, with_tags=True)
         return post
-
-    def test_untagged_photos_get_the_tags_and_tagged_ones_keep_theirs(self):
-        post = self._store([["cat", "sofa"], ["bird"]])
-
-        self.assertTrue(post.call_args.kwargs["json"]["with_tags"])
-        for photo in (self.untagged, self.tagged):
-            photo.refresh_from_db()
-            self.assertEqual(photo.clip_embeddings_model, OPENCLIP)
-        self.assertEqual(self.untagged.clip_embeddings, [3.0, 4.0])
-        self.assertEqual(
-            PhotoCaption.objects.get(photo=self.untagged).captions_json[OPENCLIP],
-            {"tags": ["cat", "sofa"]},
-        )
-        self.assertEqual(
-            PhotoCaption.objects.get(photo=self.tagged).captions_json[OPENCLIP],
-            {"tags": ["dog"]},
-        )
-        self.assertEqual(
-            set(
-                AlbumThing.objects.filter(
-                    thing_type=semantic.TAG_THING_TYPE, photos=self.untagged
-                ).values_list("title", flat=True)
-            ),
-            {"cat", "sofa"},
-        )
-        self.assertIn("cat", self.untagged.search_instance.search_captions.split())
 
     def test_a_photo_without_tags_in_the_reply_is_left_untagged(self):
         self._store([None, None])

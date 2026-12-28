@@ -2,7 +2,7 @@
 
 The jobs used to count their selection with one query and then queue (or
 walk) it with another. The selections are need-based (no things yet, not
-scanned for faces, not probed), and other writers change them in between:
+scanned for faces, not probed, no text read yet), and other writers change them in between:
 a job short of its target stayed running until the stuck-job cleanup failed
 it a day later, blocking the user's next start; a job past it finished, and
 fired its follow-ups, before its work was done. Each test plays the other
@@ -19,9 +19,13 @@ from django.utils import timezone
 
 from api.directory_watcher import processing_jobs
 from api.models import LongRunningJob, Photo
-from api.models.photo_caption import PhotoCaption
 from api.tests.queue_recorder import run_queued
-from api.tests.utils import create_test_photo, create_test_user, queued_pieces
+from api.tests.utils import (
+    create_test_photo,
+    create_test_photo_ocr,
+    create_test_user,
+    queued_pieces,
+)
 from api.video import color, transcode_cache
 
 
@@ -37,10 +41,11 @@ def meanwhile(writer: Callable[[], None]) -> object:
     return patch.object(processing_jobs.db.connections, "close_all", close_all)
 
 
-def tag(photo: Photo) -> None:
-    PhotoCaption.objects.update_or_create(
-        photo=photo, defaults={"captions_json": {"im2txt_tag": ""}}
-    )
+OCR = "ppocrv6_small"
+
+
+def read(photo: Photo) -> None:
+    create_test_photo_ocr(photo, engine=OCR)
 
 
 class QueuedFanOutTest(TestCase):
@@ -51,18 +56,20 @@ class QueuedFanOutTest(TestCase):
     def job(self) -> LongRunningJob:
         return LongRunningJob.objects.get(job_id=self.job_id)
 
-    def run_generate_tags(self, writer: Callable[[], None]) -> list[object]:
+    def run_generate_ocr(self, writer: Callable[[], None]) -> list[object]:
         with (
             meanwhile(writer),
             queued_pieces() as enqueue,
+            patch.object(processing_jobs, "active_ocr_model", return_value=OCR),
+            patch.object(processing_jobs, "ocr_model_exists", return_value=True),
         ):
-            processing_jobs.generate_tags(self.user, self.job_id)
+            processing_jobs.generate_ocr(self.user, self.job_id)
         return [call.args[1] for call in enqueue.call_args_list]
 
-    def test_a_photo_tagged_meanwhile_is_still_queued_and_counted(self) -> None:
+    def test_a_photo_read_meanwhile_is_still_queued_and_counted(self) -> None:
         photos = [create_test_photo(owner=self.user) for _ in range(3)]
 
-        queued = self.run_generate_tags(lambda: tag(photos[0]))
+        queued = self.run_generate_ocr(lambda: read(photos[0]))
 
         self.assertEqual(self.job().progress_target, len(queued))
         self.assertEqual(set(queued), {photo.pk for photo in photos})
@@ -70,19 +77,19 @@ class QueuedFanOutTest(TestCase):
     def test_a_photo_added_meanwhile_waits_for_the_next_run(self) -> None:
         photos = [create_test_photo(owner=self.user) for _ in range(2)]
 
-        queued = self.run_generate_tags(lambda: create_test_photo(owner=self.user))
+        queued = self.run_generate_ocr(lambda: create_test_photo(owner=self.user))
 
         self.assertEqual(self.job().progress_target, 2)
         self.assertEqual(set(queued), {photo.pk for photo in photos})
 
     def test_the_job_finishes_with_its_last_queued_photo(self) -> None:
         photos = [create_test_photo(owner=self.user) for _ in range(2)]
-        queued = self.run_generate_tags(lambda: tag(photos[0]))
+        queued = self.run_generate_ocr(lambda: read(photos[0]))
 
-        with patch.object(processing_jobs.semantic, "generate_photo_tags"):
+        with patch.object(processing_jobs, "_run_ocr_for_photo"):
             for photo_id in queued:
                 self.assertFalse(self.job().finished)
-                processing_jobs.generate_tag_job(photo_id, self.job_id)
+                processing_jobs.generate_ocr_job(photo_id, self.job_id)
 
         job = self.job()
         self.assertTrue(job.finished)

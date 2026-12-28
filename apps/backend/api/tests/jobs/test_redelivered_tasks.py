@@ -24,7 +24,7 @@ J = LongRunningJob
 class RedeliveredTaskTest(TestCase):
     def setUp(self) -> None:
         self.user = create_test_user()
-        self.job = create_test_job(self.user, J.JOB_GENERATE_TAGS, progress_target=2)
+        self.job = create_test_job(self.user, J.JOB_GENERATE_OCR, progress_target=2)
 
     def progress(self) -> tuple[int, bool]:
         self.job.refresh_from_db()
@@ -33,18 +33,18 @@ class RedeliveredTaskTest(TestCase):
     def test_a_photo_task_delivered_twice_counts_once(self) -> None:
         photo = create_test_photo(owner=self.user)
 
-        with patch.object(processing_jobs.semantic, "generate_photo_tags"):
-            processing_jobs.generate_tag_job(photo.pk, self.job.job_id)
-            processing_jobs.generate_tag_job(photo.pk, self.job.job_id)
+        with patch.object(processing_jobs, "_run_ocr_for_photo"):
+            processing_jobs.generate_ocr_job(photo.pk, self.job.job_id)
+            processing_jobs.generate_ocr_job(photo.pk, self.job.job_id)
 
         self.assertEqual(self.progress(), (1, False))
 
     def test_the_job_still_finishes_with_its_last_item(self) -> None:
         photos = [create_test_photo(owner=self.user) for _ in range(2)]
 
-        with patch.object(processing_jobs.semantic, "generate_photo_tags"):
+        with patch.object(processing_jobs, "_run_ocr_for_photo"):
             for photo in (photos[0], photos[0], photos[1]):
-                processing_jobs.generate_tag_job(photo.pk, self.job.job_id)
+                processing_jobs.generate_ocr_job(photo.pk, self.job.job_id)
 
         self.assertEqual(self.progress(), (2, True))
 
@@ -58,7 +58,7 @@ class RedeliveredTaskTest(TestCase):
         self.assertEqual(self.job.result["error_count"], 1)
 
     def test_the_same_item_counts_in_each_job(self) -> None:
-        other = create_test_job(self.user, J.JOB_GENERATE_TAGS, progress_target=2)
+        other = create_test_job(self.user, J.JOB_SCAN_FACES, progress_target=2)
         item = item_key("photo", uuid.uuid4())
 
         update_scan_counter(self.job.job_id, item=item)
@@ -81,7 +81,7 @@ class RedeliveredTaskTest(TestCase):
         self.assertFalse(job.finished)
 
     def test_the_counted_items_of_an_ended_job_are_dropped(self) -> None:
-        ended = create_test_job(self.user, J.JOB_GENERATE_TAGS, finished=True)
+        ended = create_test_job(self.user, J.JOB_SCAN_FACES, finished=True)
         update_scan_counter(self.job.job_id, item=item_key("photo", 1))
         update_scan_counter(ended.job_id, item=item_key("photo", 1))
 

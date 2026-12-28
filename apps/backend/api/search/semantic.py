@@ -28,7 +28,6 @@ from django.db.models import Q
 
 from api.lazy_import import LazyModule
 from api.runtime import sidecars
-from api.runtime.features import feature_enabled
 from api.runtime.http_timeouts import CLIP_EMBED
 
 if TYPE_CHECKING:
@@ -36,7 +35,6 @@ if TYPE_CHECKING:
     from numpy import float64
 
     from api.models.photo import Photo
-    from api.models.photo_caption import PhotoCaption
 
 if TYPE_CHECKING:
     import numpy as np
@@ -57,7 +55,7 @@ SIDECAR = "tags"
 
 
 def semantic_shares_tagger() -> bool:
-    """Caption-generator's Things do not carry OpenCLIP search embeddings."""
+    """Things come from Cetapod and carry no OpenCLIP search embeddings."""
     return False
 
 
@@ -107,15 +105,3 @@ def calculate_query_embeddings(query: str | None) -> tuple[list[float], float]:
     emb = query_embedding["emb"]
     magnitude = query_embedding["magnitude"]
     return emb, magnitude
-
-
-def generate_photo_tags(
-    caption: PhotoCaption, commit: bool = True, force: bool = False
-) -> None:
-    """Generate Things and a caption together with the external container."""
-    if not feature_enabled("SCENE_CLASSIFICATION"):
-        logger.info("Scene classification is disabled")
-        return
-    from api.classification.captioning import generate_external_caption
-
-    generate_external_caption(caption, commit, force=force)

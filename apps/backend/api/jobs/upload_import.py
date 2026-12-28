@@ -78,8 +78,6 @@ from api.jobs.upload_followups import request_upload_followups
 from api.metadata.datetime_rules import CaptureTime
 from api.models import LongRunningJob, Photo, User
 from api.models.long_running_job import LongRunningJobQuerySet
-from api.models.photo_caption import PhotoCaption
-from api.search import semantic
 from api.thumbnails import render
 
 logger = logging.getLogger(__name__)
@@ -334,11 +332,6 @@ def _date(upload: UploadedPhoto) -> None:
     apply_device_timestamp_fallback(upload.photo, upload.device_time)
 
 
-def _tags(upload: UploadedPhoto) -> None:
-    caption, _created = PhotoCaption.objects.get_or_create(photo=upload.photo)
-    semantic.generate_photo_tags(caption)
-
-
 def _places(upload: UploadedPhoto) -> None:
     geolocate_photo(upload.photo)
 
@@ -353,7 +346,6 @@ UPLOAD_STEPS: tuple[tuple[str, Callable[[UploadedPhoto], None]], ...] = (
     ("media", _media),
     ("album", _album),
     ("date", _date),
-    ("tags", _tags),
     ("places", _places),
     ("faces", _faces),
 )

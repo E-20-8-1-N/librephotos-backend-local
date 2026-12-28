@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from constance.test import override_config
 from django.db import connection
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -41,13 +41,11 @@ J = LongRunningJob
 URL = "/api/library/processing-status/"
 RUN_URL = "/api/library/processing-status/run/"
 OCR = "ppocrv6_small"
-CAPTIONER = "lfm2_vl_450m"
 FACE_MODEL = "buffalo_sc"
 # Saved, as a real site has them (migration 0125 saves the face model): constance
 # writes a default on its first read, which drops the cached site switches.
 EVERYTHING_ON = {
     "OCR_MODEL": OCR,
-    "CAPTIONING_MODEL": CAPTIONER,
     "FACE_RECOGNITION_MODEL": FACE_MODEL,
 }
 
@@ -90,7 +88,7 @@ class ProcessingStatusCountsTest(TestCase):
         self.client.force_authenticate(user=self.user)
         self.done = _done_photo(self.user)
         # No big thumbnail: thumbnails, face detection (no Thumbnail file is
-        # still a row), and text and captions, which need the thumbnail.
+        # still a row), and text, which needs the thumbnail.
         self.no_thumbnail = _done_photo(self.user, thumbnail_big="")
         # Never processed at all.
         self.fresh = create_test_photo(owner=self.user)
@@ -99,7 +97,7 @@ class ProcessingStatusCountsTest(TestCase):
         Photo.objects.filter(pk=_done_photo(self.user).pk).update(
             exif_gps_lat=48.1, exif_gps_lon=11.6, geocoded_lat=48.1, geocoded_lon=11.6
         )
-        # A video: no text and no caption needed.
+        # A video: no text needed.
         video = create_test_photo(owner=self.user, video=True)
         Photo.objects.filter(pk=video.pk).update(faces_scanned_at=timezone.now())
         # An embedding of an earlier model needs a new one.
@@ -135,8 +133,6 @@ class ProcessingStatusCountsTest(TestCase):
         self.assertEqual(
             {
                 "thumbnails": 1,
-                # fresh and the video
-                "things": 2,
                 # fresh, the video, the earlier model's
                 "search": 3,
                 "places": 1,
@@ -145,7 +141,6 @@ class ProcessingStatusCountsTest(TestCase):
                 "face_recognition": 1,
                 # fresh and the other engine's
                 "text": 2,
-                "captions": 1,
             },
             _remaining(body),
         )
@@ -155,13 +150,11 @@ class ProcessingStatusCountsTest(TestCase):
         user = self.user
         shown = {"in_trashcan": False, "removed": False}
         selections = {
-            "things": pj.photos_to_tag(user, False).filter(**shown),
             "search": photos_missing_clip_embeddings(user).filter(**shown),
             "face_detection": pj._faces_to_scan(user, False).filter(**shown),
             # The job leaves out what the status leaves out (#2888).
             "face_recognition": pj.faces_missing_encoding(user),
             "text": pj.photos_needing_ocr(user, OCR).filter(**shown),
-            "captions": pj.photos_to_caption(user, False).filter(**shown),
         }
 
         remaining = _remaining(self.status())
@@ -188,27 +181,22 @@ class ProcessingStatusCountsTest(TestCase):
         self.assertEqual((0, 2), (face["remaining"], face["unmatched"]))
         self.assertEqual(2, pj.unmatched_faces(self.user).count())
 
-    def test_stages_come_in_pipeline_order(self):
+    def test_stages_come_in_pipeline_order_without_cetapods(self):
         self.assertEqual(
-            list(STAGE_KEYS), [stage["key"] for stage in self.status()["stages"]]
+            [key for key in STAGE_KEYS if key not in ("things", "captions")],
+            [stage["key"] for stage in self.status()["stages"]],
         )
 
     @override_config(
-        SCENE_CLASSIFICATION_ENABLED=False,
         REVERSE_GEOCODING_ENABLED=False,
         FACE_DETECTION_ENABLED=False,
         OCR_MODEL="None",
-        CAPTIONING_MODEL="none",
     )
     def test_stages_that_are_off_are_left_out(self):
         self.assertEqual(
             ["thumbnails", "search"],
             [stage["key"] for stage in self.status()["stages"]],
         )
-
-    @override_settings(FEATURE_IMAGE_CAPTIONING=False)
-    def test_captions_need_the_feature_too(self):
-        self.assertNotIn("captions", _stages(self.status()))
 
     def test_query_count_does_not_grow_with_the_library(self):
         def queries():
@@ -220,7 +208,7 @@ class ProcessingStatusCountsTest(TestCase):
         before = queries()
         for _ in range(6):
             _face_without_encoding(create_test_photo(owner=self.user))
-            create_test_job(self.user, J.JOB_GENERATE_TAGS, finished=True)
+            create_test_job(self.user, J.JOB_SCAN_FACES, finished=True)
 
         self.assertEqual(before, queries())
 
@@ -235,12 +223,12 @@ class ProcessingStatusJobsTest(TestCase):
 
     def test_a_running_job_shows_its_progress(self):
         job = create_test_job(
-            self.user, J.JOB_GENERATE_TAGS, progress_current=4, progress_target=9
+            self.user, J.JOB_SCAN_FACES, progress_current=4, progress_target=9
         )
 
         self.assertEqual(
             {"job_id": job.job_id, "progress_current": 4, "progress_target": 9},
-            self.stage("things")["running_job"],
+            self.stage("face_detection")["running_job"],
         )
         self.assertIsNone(self.stage("search")["running_job"])
 
@@ -280,10 +268,10 @@ class ProcessingStatusJobsTest(TestCase):
         self.assertEqual(0, self.stage("places")["last_run"]["error_count"])
 
     def test_another_users_jobs_never_show(self):
-        create_test_job(create_test_user(), J.JOB_GENERATE_TAGS)
-        create_test_job(create_test_user(), J.JOB_GENERATE_TAGS, finished=True)
+        create_test_job(create_test_user(), J.JOB_SCAN_FACES)
+        create_test_job(create_test_user(), J.JOB_SCAN_FACES, finished=True)
 
-        stage = self.stage("things")
+        stage = self.stage("face_detection")
         self.assertIsNone(stage["running_job"])
         self.assertIsNone(stage["last_run"])
 
@@ -322,12 +310,10 @@ class RunProcessingStageTest(TestCase):
 
     def test_each_stage_starts_its_incremental_job(self, *_):
         cases = [
-            ("things", J.JOB_GENERATE_TAGS, pj.generate_tags),
             ("search", J.JOB_CALCULATE_CLIP_EMBEDDINGS, batch_calculate_clip_embedding),
             ("places", J.JOB_ADD_GEOLOCATION, pj.add_geolocation),
             ("face_detection", J.JOB_SCAN_FACES, pj.scan_faces),
             ("text", J.JOB_GENERATE_OCR, pj.generate_ocr),
-            ("captions", J.JOB_GENERATE_CAPTIONS, pj.generate_captions),
         ]
         for stage, job_type, func in cases:
             with self.subTest(stage):
@@ -369,12 +355,20 @@ class RunProcessingStageTest(TestCase):
 
         self.assertEqual((pj.generate_face_embeddings, self.user), call.args)
 
-    @override_config(SCENE_CLASSIFICATION_ENABLED=False)
+    @override_config(REVERSE_GEOCODING_ENABLED=False)
     def test_a_stage_that_is_off_is_a_403(self, *_):
-        response = self.run_stage("things")
+        response = self.run_stage("places")
 
         self.assertEqual(403, response.status_code)
         self.assertEqual("stage_off", api_error(response)["code"])
+        self.assertFalse(J.objects.exists())
+
+    def test_cetapods_stages_are_never_started_here(self, *_):
+        for stage in ("things", "captions"):
+            with self.subTest(stage):
+                response = self.run_stage(stage)
+                self.assertEqual(403, response.status_code)
+                self.assertEqual("stage_off", api_error(response)["code"])
         self.assertFalse(J.objects.exists())
 
     def test_a_second_start_while_one_runs_is_a_409(self, *_):

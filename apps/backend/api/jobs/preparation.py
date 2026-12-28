@@ -4,12 +4,13 @@ from datetime import datetime
 from typing import Literal, TypedDict
 
 from constance import config as site_config
+from django.conf import settings
 from django.db.models import F
 from rest_framework.response import Response
 
 from api.directory_watcher.event_places import Place
 from api.directory_watcher.processing_jobs import MISSING_BIG_THUMBNAIL
-from api.directory_watcher.scan_jobs import recognition_steps, tag_steps
+from api.directory_watcher.scan_jobs import recognition_steps
 from api.jobs.queue import enqueue_chain
 from api.jobs.start import start_jobs
 from api.models import LibraryLook, LongRunningJob, Photo, User
@@ -23,7 +24,6 @@ from api.runtime.ml_models import (
     latest_model_download,
     missing_models_prerequisites,
     model_download_running,
-    ocr_model_prerequisites,
     search_model_exists,
 )
 from api.search.embedding_jobs import photos_missing_clip_embeddings
@@ -127,7 +127,7 @@ def _recognition(user: User, downloading: bool) -> RecognitionPreparation:
                 "target": job.progress_target,
             }
         state = "waiting"
-    elif not search_model_exists():
+    elif settings.FEATURE_SEMANTIC_SEARCH and not search_model_exists():
         state = _without_search_model(downloading)
     return {"state": state, "current": 0, "target": 0}
 
@@ -174,11 +174,12 @@ def _watch(user: User) -> WatchPreparation:
 
 
 def start_recognition(user: User) -> Response:
-    steps = recognition_steps(user, tag_steps(user))
-    downloads = missing_models_prerequisites(user)
-    if any(step.job_type == LongRunningJob.JOB_GENERATE_OCR for step in steps):
-        downloads = downloads or ocr_model_prerequisites(user)
-    return start_jobs(user, steps, "recognising the photos", prerequisites=downloads)
+    return start_jobs(
+        user,
+        recognition_steps(user),
+        "recognising the photos",
+        prerequisites=missing_models_prerequisites(user),
+    )
 
 
 def _stopped_without_search_model(user: User) -> bool:
@@ -205,7 +206,7 @@ def resume_recognition() -> None:
         if _stopped_without_search_model(user):
             enqueue_chain(
                 user,
-                recognition_steps(user, tag_steps(user)),
+                recognition_steps(user),
                 exclusive=False,
                 continue_on_error=True,
             )

@@ -19,6 +19,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The thing type of Cetapod's Things albums; the value predates Cetapod
+# sending them, and stays so the existing albums keep their things.
+CETAPOD_THING_TYPE = "caption_generator_tag"
+
 
 class PhotoCaption(models.Model):
     """Model for handling image captions and related functionality"""
@@ -145,16 +149,15 @@ class PhotoCaption(models.Model):
         self.set_captions({OPENCLIP: tags_result})
         self._update_tag_album_things(tags_result)
 
-    def store_caption_generator_tags(self, tags: str, commit: bool = True) -> None:
-        """Store external Things alongside the upstream OpenCLIP results."""
+    def store_cetapod_things(self, things: Iterable[str], commit: bool = True) -> None:
+        """Cetapod's Things for this photo: ``captions_json["im2txt_tag"]``, the
+        search captions and the photo's Things albums."""
+        titles = list(dict.fromkeys(thing.strip() for thing in things if thing.strip()))
         if self.captions_json is None:
             self.captions_json = {}
-        self.captions_json["im2txt_tag"] = tags
-        titles = list(
-            dict.fromkeys(tag.strip() for tag in tags.split(",") if tag.strip())
-        )
+        self.captions_json["im2txt_tag"] = ", ".join(titles)
         api.models.album_thing.set_photo_album_things(
-            self.photo, titles, "caption_generator_tag"
+            self.photo, titles, CETAPOD_THING_TYPE
         )
         self.recreate_search_captions()
         if commit:

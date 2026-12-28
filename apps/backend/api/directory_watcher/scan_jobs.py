@@ -38,7 +38,6 @@ from api.directory_watcher.other_drives import OtherDrives, remember_drives
 from api.directory_watcher.processing_jobs import (
     THUMBNAIL_NOT_READY,
     add_geolocation,
-    generate_im2txt_captions,
     generate_ocr,
     ocr_has_work,
     probe_videos,
@@ -103,7 +102,6 @@ from api.photos.paths import (
 from api.runtime.features import feature_enabled
 from api.runtime.ml_models import missing_models_prerequisites
 from api.search.embedding_jobs import batch_calculate_clip_embedding
-from api.search.semantic import semantic_shares_tagger
 from api.stacks.new_bursts import has_new_photos, stack_new_bursts_job
 from api.thumbnails import render
 from api.video import color
@@ -749,7 +747,6 @@ def _remember_followups(
     full_scan: bool,
     library_scan: bool,
     skipped_directories: bool = False,
-    force_im2txt: bool = False,
     left_out: bool = False,
 ) -> None:
     """Store what the follow-up jobs and later scans need.
@@ -774,9 +771,7 @@ def _remember_followups(
         library_scan = False
     if library_scan and not left_out:
         result[LongRunningJob.LIBRARY_SCAN] = True
-    _store_followups(
-        lrj, user, result, bool(full_scan), scan_missing, force_im2txt=force_im2txt
-    )
+    _store_followups(lrj, user, result, bool(full_scan), scan_missing)
 
 
 def remember_import_followups(lrj: LongRunningJob, user: User) -> None:
@@ -797,11 +792,9 @@ def _store_followups(
     result: dict[str, Any],
     full_scan: bool,
     scan_missing: bool,
-    force_im2txt: bool = False,
 ) -> None:
     result[_FOLLOWUPS_KEY] = {
         "full_scan": full_scan,
-        "force_im2txt": force_im2txt,
         # if the scan type is not the default user scan directory, or if it is
         # specified as only scanning specific files, there is no need to rescan
         # fully for missing photos.
@@ -836,9 +829,12 @@ def queue_scan_followups(job_id: UUID | str) -> None:
     )
     logger.info("Added %s photos", added_photo_count)
 
-    _queue_followup_jobs(user, options["full_scan"], options["scan_missing_photos"], options.get("force_im2txt", False))
+    _queue_followup_jobs(
+        user,
+        options["full_scan"],
+        options["scan_missing_photos"],
+    )
     _queue_burst_followup(user)
-
 
 def _queue_burst_followup(user: User) -> None:
     if has_new_photos(user):
@@ -847,9 +843,7 @@ def _queue_burst_followup(user: User) -> None:
         )
 
 
-def _queue_followup_jobs(
-    user: User, full_scan: bool, scan_missing: bool, force_im2txt: bool = False
-) -> None:
+def _queue_followup_jobs(user: User, full_scan: bool, scan_missing: bool) -> None:
     """Queue the jobs that run once the scan's own work is done."""
     if scan_missing:
         enqueue_followup(
@@ -879,41 +873,24 @@ def _queue_followup_jobs(
             user,
             full_scan=full_scan,
         )
-    # Inference returns captions and Things together. Every scan queues
-    # one combined job after thumbnails/metadata finish, without a special flag.
-    enqueue_followup(
-        user, LongRunningJob.JOB_GENERATE_IM2TXT, generate_im2txt_captions, user
-    )
+    # Captions and Things come from Cetapod (api.classification.captioning).
 
     if downloads:
         enqueue_chain(
             user,
-            recognition_steps(user, [], full_scan),
+            recognition_steps(user, full_scan),
             prerequisites=downloads,
             exclusive=False,
             continue_on_error=True,
         )
         return
-    enqueue_chain(user, _search_and_face_steps(user, [], full_scan), exclusive=False)
+    enqueue_chain(user, _search_and_face_steps(user, full_scan), exclusive=False)
 
     if ocr_has_work(user):
         queue_ocr_followup(user)
 
 
-def tag_steps(user: User) -> list[JobStep]:
-    """Preparation generates Things and captions together, without OpenCLIP tags."""
-    if not (
-        feature_enabled("SCENE_CLASSIFICATION") or feature_enabled("IMAGE_CAPTIONING")
-    ):
-        return []
-    return [
-        JobStep(LongRunningJob.JOB_GENERATE_IM2TXT, generate_im2txt_captions, (user,))
-    ]
-
-
-def _search_and_face_steps(
-    user: User, tags: list[JobStep], full_scan: bool
-) -> list[JobStep]:
+def _search_and_face_steps(user: User, full_scan: bool) -> list[JobStep]:
     steps = [
         JobStep(
             LongRunningJob.JOB_CALCULATE_CLIP_EMBEDDINGS,
@@ -934,10 +911,8 @@ def _search_and_face_steps(
     return steps
 
 
-def recognition_steps(
-    user: User, tags: list[JobStep], full_scan: bool = False
-) -> list[JobStep]:
-    steps = tags + _search_and_face_steps(user, tags, full_scan)
+def recognition_steps(user: User, full_scan: bool = False) -> list[JobStep]:
+    steps = _search_and_face_steps(user, full_scan)
     if ocr_has_work(user):
         steps.append(JobStep(LongRunningJob.JOB_GENERATE_OCR, generate_ocr, (user,)))
     return steps
@@ -950,7 +925,6 @@ def scan_photos(
     scan_directory: str = "",
     scan_files: list[str] | None = None,
     force_files: bool = False,
-    force_im2txt: bool = False,
     inline_image_processing: bool = False,
     inline_workers: int = 4,
 ) -> None:
@@ -1055,7 +1029,6 @@ def scan_photos(
             full_scan,
             scan_roots.library_scan,
             bool(skipped),
-            force_im2txt,
             left_out=bool(others.places),
         )
         lrj.update_progress(current=0, target=total_groups)

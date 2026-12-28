@@ -24,9 +24,8 @@ from unittest.mock import patch
 from django.db import transaction
 from rest_framework.test import APIClient
 
-from api.classification.captioning import generate_external_caption
+from api.classification.captioning import store_caption
 from api.directory_watcher.file_handlers import _process_photo
-from api.directory_watcher.processing_jobs import generate_im2txt_job
 from api.faces import extractor as face_extractor
 from api.faces.extractor import extract_from_exif
 from api.faces.photo_faces import extract_faces
@@ -452,21 +451,11 @@ CAPTION = "Golden Gate at dusk & fog\n\nSecond paragraph"
 
 
 class GeneratedMetadataRoundTripTest(RealExifToolTestCase):
-    """Generation is DB-only; a subsequent metadata PATCH persists the caption."""
+    """Cetapod's caption is DB-only; a subsequent metadata PATCH persists the caption."""
 
     def _generate(self, photo):
-        with (
-            patch(
-                "api.classification.caption_generator.generate",
-                return_value=(CAPTION, "cat, sofa"),
-            ),
-            self.captureOnCommitCallbacks(execute=True),
-        ):
-            self.assertTrue(
-                generate_external_caption(
-                    PhotoCaption.objects.get_or_create(photo=photo)[0]
-                )
-            )
+        with self.captureOnCommitCallbacks(execute=True):
+            store_caption(photo, CAPTION, ["cat", "sofa"])
 
     def test_generation_leaves_photos_and_videos_untouched_in_every_write_mode(self):
         for video in (False, True):
@@ -545,100 +534,6 @@ class GeneratedMetadataRoundTripTest(RealExifToolTestCase):
                 self.assertEqual(original, Path(path).read_bytes())
                 self.assertEqual(before, Path(sidecar).read_bytes())
                 self.assertWritesLanded(expected=0)
-
-    def test_manual_and_automatic_generation_write_only_after_metadata_patch(self):
-        for manual in (False, True):
-            for video in (False, True):
-                for mode in (*MODES, OFF):
-                    with self.subTest(manual=manual, video=video, mode=mode):
-                        self.exiftool.writes.clear()
-                        name = f"endpoint-{manual}-{mode}"
-                        path = (
-                            self.make_video(name)
-                            if video
-                            else self.make_image(".jpg", name)
-                        )
-                        photo = self.photo_for(
-                            path,
-                            create_test_user(save_metadata_to_disk=mode),
-                            video=video,
-                        )
-                        client = APIClient()
-                        client.force_authenticate(photo.owner)
-                        with (
-                            self.assertUntouched(path),
-                            patch(
-                                "api.classification.caption_generator.generate",
-                                return_value=(CAPTION, "cat, sofa"),
-                            ) as generate,
-                            patch(
-                                "api.runtime.ml_models.start_model_download"
-                            ) as download,
-                            self.captureOnCommitCallbacks(execute=True),
-                        ):
-                            if manual:
-                                response = client.post(
-                                    "/api/photosedit/generateim2txt/",
-                                    {"image_hash": photo.image_hash},
-                                    format="json",
-                                )
-                                self.assertEqual(200, response.status_code)
-                            else:
-                                generate_im2txt_job(photo.pk, "automatic-caption")
-                        generate.assert_called_once()
-                        download.assert_not_called()
-                        self._assert_generated(photo)
-                        with (
-                            self.assertUntouched(path),
-                            self.captureOnCommitCallbacks(execute=True),
-                        ):
-                            response = client.patch(
-                                f"/api/photos/{photo.pk}/metadata/",
-                                {"title": "An unrelated edit"},
-                                format="json",
-                            )
-                        self.assertEqual(200, response.status_code, response.content)
-                        with self.captureOnCommitCallbacks(execute=True):
-                            response = client.patch(
-                                f"/api/photos/{photo.pk}/metadata/",
-                                {"caption": CAPTION},
-                                format="json",
-                            )
-                        self.assertEqual(200, response.status_code, response.content)
-                        native = (
-                            Tags.KEYS_DESCRIPTION if video else Tags.IMAGE_DESCRIPTION
-                        )
-                        if mode == OFF:
-                            self.assertIsNone(self.read_tags(path, native)[native])
-                            self.assertFalse(os.path.exists(self.sidecar_of(path)))
-                            self.assertWritesLanded(expected=0)
-                        else:
-                            target = self.sidecar_of(path) if mode == SIDECAR else path
-                            tag = Tags.DESCRIPTION_XMP if mode == SIDECAR else native
-                            self.assertEqual(CAPTION, self.read_tags(target, tag)[tag])
-                            self.assertIsNone(
-                                self.read_tags(target, Tags.SUBJECT)[Tags.SUBJECT]
-                            )
-                            self.assertWritesLanded(expected=1)
-
-    def test_off_and_rollback_write_nothing(self):
-        path = self.make_image(".jpg")
-        photo = self.photo_for(path, create_test_user(save_metadata_to_disk=OFF))
-        with self.assertUntouched(path):
-            self._generate(photo)
-        photo.owner.save_metadata_to_disk = MEDIA_FILE
-        photo.owner.save(update_fields=["save_metadata_to_disk"])
-        with (
-            self.assertUntouched(path),
-            patch(
-                "api.classification.caption_generator.generate",
-                return_value=(CAPTION, "cat"),
-            ),
-            self.captureOnCommitCallbacks(execute=True),
-        ):
-            with self.assertRaises(RuntimeError), transaction.atomic():
-                generate_external_caption(PhotoCaption.objects.get(photo=photo))
-                raise RuntimeError("roll back generated metadata")
 
 
 class CaptionRoundTripTest(RealExifToolTestCase):
