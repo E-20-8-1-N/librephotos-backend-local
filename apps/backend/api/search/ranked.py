@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 import requests
+from django.conf import settings
 from django.db.models import F, Q, QuerySet
 
 from api.lazy_import import LazyModule
@@ -135,7 +136,7 @@ def _unit(vector: Sequence[float]) -> npt.NDArray[np.float32]:
 def _query_embedding(
     parsed: ParsedQuery, like: Sequence[float] | None
 ) -> Sequence[float] | None:
-    if not parsed.semantic_text:
+    if not parsed.semantic_text or not settings.FEATURE_SEMANTIC_SEARCH:
         return like
     try:
         text, _ = calculate_query_embeddings(parsed.semantic_text)

@@ -10,6 +10,7 @@ DEBUG = True
 # The upstream suite covers the built-in model and explicit library assignment.
 # Fork integration tests opt into the home root and external captioner.
 USER_HOME_DIRECTORY_PREFIX = ""
+FEATURE_SEMANTIC_SEARCH = True
 CONSTANCE_CONFIG = {
     **_production.CONSTANCE_CONFIG,
     "CAPTIONING_MODEL": ("None", "Captioning model", "captioning_model"),

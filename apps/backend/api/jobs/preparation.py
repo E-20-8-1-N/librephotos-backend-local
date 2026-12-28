@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Literal, TypedDict
 
 from constance import config as site_config
+from django.conf import settings
 from django.db.models import F
 from rest_framework.response import Response
 
@@ -126,7 +127,7 @@ def _recognition(user: User, downloading: bool) -> RecognitionPreparation:
                 "target": job.progress_target,
             }
         state = "waiting"
-    elif not search_model_exists():
+    elif settings.FEATURE_SEMANTIC_SEARCH and not search_model_exists():
         state = _without_search_model(downloading)
     return {"state": state, "current": 0, "target": 0}
 

@@ -352,10 +352,11 @@ Number variables (worker counts, the `TRANSCODE_*` limits, `REFRESH_TOKEN_DAYS` 
 | `FEATURE_SCENE_CLASSIFICATION` | `featureSceneClassification` | Photos are no longer tagged by what is in them (beach, kitchen, sunset, ...), so the "Things" albums stay empty for new photos. The tags service keeps running: the same model makes the semantic-search embeddings. |
 | `FEATURE_VIDEO_PREVIEWS` | `featureVideoPreviews` | <Since version="1.4.0" /> Videos get no animated preview in the photo grid. A scan makes two WebP stills from the video's first frame instead of encoding two short mp4 clips, which is the slowest step of importing a video and takes most of its thumbnail space. Videos still play in full in the photo viewer. Previews made before stay until the video is rescanned. |
 | `FEATURE_PROCESS_EMBEDDED_MEDIA` | `featureProcessEmbeddedMedia` | The short video stored inside a "live photo" or motion photo is no longer extracted, so those files stay ordinary stills. `FEATURE_VIDEO` has to be on as well for extraction to happen. See [Feature Toggles](../user-guide/feature-toggles.md) for the one way this switch differs from the others. |
+| `FEATURE_SEMANTIC_SEARCH` | (none) | Off by default in this fork, which runs no `tags` sidecar: nothing embeds the photos or downloads the OpenCLIP model, search matches words only and no similar photos are found. |
 
 Turning a feature off never deletes anything that was already generated - the existing captions, faces and place names stay in the database and remain visible. Turning it back on picks up where the scan left off.
 
-<Since version="1.4.0" /> All of these but `FEATURE_PROCESS_EMBEDDED_MEDIA` also have a switch in the Features card of the site settings that an admin can flip without a restart. A variable set to off is a hard off that the site setting cannot override; see [Feature Toggles](../user-guide/feature-toggles.md#site-settings-switches).
+<Since version="1.4.0" /> All of these but `FEATURE_PROCESS_EMBEDDED_MEDIA` and `FEATURE_SEMANTIC_SEARCH` also have a switch in the Features card of the site settings that an admin can flip without a restart. A variable set to off is a hard off that the site setting cannot override; see [Feature Toggles](../user-guide/feature-toggles.md#site-settings-switches).
 
 With the bundled Compose setup, set the lowerCamelCase keys in your `.env`:
 
