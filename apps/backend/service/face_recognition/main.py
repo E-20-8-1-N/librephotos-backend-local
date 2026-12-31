@@ -28,7 +28,7 @@ from service.onnx_session import active_device
 pillow_heif.register_heif_opener()
 
 face_analysis_models: dict[str, FaceAnalysis] = {}
-DEFAULT_MODEL_NAME = "buffalo_sc"
+DEFAULT_MODEL_NAME = "buffalo_l"
 # How much a requested region (drawn by hand, or read from XMP) must overlap a
 # detected face to take its embedding. A drawn box is looser than the
 # detector's, so this is well below 1; a neighbour's face shares far less.

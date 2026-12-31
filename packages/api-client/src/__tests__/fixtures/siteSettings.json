@@ -13,8 +13,8 @@
   "captioning_model": "lfm2_vl_450m",
   "llm_model": "None",
   "tagging_model": "openclip_vitb32",
-  "ocr_model": "ppocrv6_small",
-  "face_recognition_model": "buffalo_sc",
+  "ocr_model": "ppocrv6_medium",
+  "face_recognition_model": "buffalo_l",
   "nextcloud_enabled": false,
   "auto_create_user_directory": true,
   "email_configured": false

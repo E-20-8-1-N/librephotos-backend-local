@@ -369,8 +369,6 @@ CONSTANCE_ADDITIONAL_FIELDS = {
                 # default in CONSTANCE_CONFIG still reads as unselected because
                 # _is_model_not_selected() lowercases before comparing.
                 ("none", "None"),
-                ("ppocrv6_tiny", "PP-OCRv6 Tiny (fastest, smallest)"),
-                ("ppocrv6_small", "PP-OCRv6 Small (balanced)"),
                 ("ppocrv6_medium", "PP-OCRv6 Medium (most accurate)"),
             ),
         },
@@ -385,10 +383,6 @@ CONSTANCE_ADDITIONAL_FIELDS = {
             # face recognition cannot be turned off from here.
             "choices": (
                 ("buffalo_l", "buffalo_l (most accurate)"),
-                ("buffalo_sc", "buffalo_sc (lightweight, default)"),
-                ("buffalo_s", "buffalo_s"),
-                ("buffalo_m", "buffalo_m"),
-                ("antelopev2", "antelopev2"),
             ),
         },
     ],
@@ -690,7 +684,7 @@ CONSTANCE_CONFIG = {
         bool,
     ),
     "NATURE_PACK_ENABLED": (
-        False,
+        True,
         "Download a second image model that tells animals and plants apart for smart tags",
         bool,
     ),

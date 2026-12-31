@@ -79,8 +79,6 @@ const CAPTIONING_MODELS: ModelOption[] = [
 
 const OCR_MODELS: ModelOption[] = [
   { value: "none", label: "" },
-  { value: "ppocrv6_tiny", label: "PP-OCRv6 Tiny", hint: "fastest" },
-  { value: "ppocrv6_small", label: "PP-OCRv6 Small", hint: "default" },
   { value: "ppocrv6_medium", label: "PP-OCRv6 Medium", hint: "most_accurate" },
 ];
 
@@ -93,13 +91,7 @@ function normalizeOcrModel(model: string | null | undefined) {
   return model;
 }
 
-const FACE_RECOGNITION_MODELS: ModelOption[] = [
-  { value: "buffalo_sc", label: "buffalo_sc", hint: "lightweight_default" },
-  { value: "buffalo_s", label: "buffalo_s" },
-  { value: "buffalo_m", label: "buffalo_m" },
-  { value: "buffalo_l", label: "buffalo_l", hint: "most_accurate" },
-  { value: "antelopev2", label: "antelopev2" },
-];
+const FACE_RECOGNITION_MODELS: ModelOption[] = [{ value: "buffalo_l", label: "buffalo_l", hint: "most_accurate" }];
 
 /** Product names stay as they are; "None" and the hints after a name are translated. */
 function translateOptions(options: ModelOption[], t: TFunction<"translation", undefined>, noneLabel: string) {
@@ -356,7 +348,7 @@ function SiteSettingsForm({ settings }: Readonly<{ settings: SiteSettingsValues 
                 allowDeselect={false}
                 data={translateOptions(FACE_RECOGNITION_MODELS, t, t("sitesettings.model_none"))}
                 value={faceRecognitionModel.value}
-                onChange={model => void faceRecognitionModel.commit(model ?? "buffalo_sc")}
+                onChange={model => void faceRecognitionModel.commit("buffalo_l")}
               />
             </Grid.Col>
           </Grid>

@@ -25,7 +25,7 @@ JPEGS = [
     BACKEND / "api" / "tests" / "fixtures" / "niaz.jpg",
     REPO / "apps" / "frontend" / "public" / "login_background.jpg",
 ]
-MODELS = {"buffalo_sc": "face", "ppocrv6_tiny": "ocr"}
+MODELS = {"buffalo_l": "face", "ppocrv6_medium": "ocr"}
 BIG_SIZE = (4000, 6000)
 EVERY_STAGE = {
     "geometry": {

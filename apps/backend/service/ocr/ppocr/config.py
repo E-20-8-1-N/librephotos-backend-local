@@ -31,8 +31,8 @@ logger = logging.getLogger("ocr")
 # under librephotos.env.data_models_root().  Tests point ``OCR_MODEL_DIR`` at
 # the extracted test bundle instead.
 MODEL_DIR_ENV = "OCR_MODEL_DIR"
-DEFAULT_MODEL = "ppocrv6_small"
-MODELS = ("ppocrv6_tiny", DEFAULT_MODEL, "ppocrv6_medium")
+DEFAULT_MODEL = "ppocrv6_medium"
+MODELS = ("ppocrv6_medium", DEFAULT_MODEL, "ppocrv6_medium")
 
 
 def model_dir_of(model: str) -> str:
